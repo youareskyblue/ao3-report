@@ -1733,7 +1733,7 @@
         if (total === 0) {
             footer.innerHTML = `
                 <div style="width:100%;text-align:center;font-size:10px;color:#777;line-height:1.8;">
-                    开发者：<a href="https://weibo.com/u/5553803506" target="_blank" rel="noopener" style="color:#900;">微博 ${MY_ID}</a>  ·  仅自用请勿商用<br>
+                    开发者：<a href="https://weibo.com/u/5553803506" target="_blank" rel="noopener" style="color:#900;">微博 ${MY_ID}</a>  ·  <a href="https://xhslink.cn/o/4iX3kxsCVzt" target="_blank" rel="noopener" style="color:#900;">小红书 @人有奇情六瑜</a>  ·  仅自用请勿商用<br>
                     抓取过程中慎点刷新/退出 会清除已有进度哦
                 </div>
             `;
