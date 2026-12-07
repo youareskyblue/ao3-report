@@ -28,43 +28,43 @@
 👉 **脚本安装链接（点击后按提示安装）：**
 [AO3-annual-report.user.js](https://raw.githubusercontent.com/youareskyblue/ao3-report/main/AO3-annual-report.user.js)
 
-### 💻 电脑（Chrome / Edge / Firefox）
+###  Windows电脑（Chrome / Edge）
 
 1. 在浏览器的扩展商店里搜索 **Tampermonkey（篡改猴）**，点击「添加 / 获取」安装
-   - [Chrome 应用商店](https://chromewebstore.google.com/) · [Edge 加载项](https://microsoftedge.microsoft.com/addons) · [Firefox 附加组件](https://addons.mozilla.org/)
-2. **Chrome / Edge 用户务必做这一步，否则脚本不会运行：**
+   - [Chrome 应用商店](https://chromewebstore.google.com/) · [Edge](https://microsoftedge.microsoft.com/addons) 
+2. **必做！不然脚本不会运行**
    - Chrome 138 及以上：在地址栏输入 `chrome://extensions`，找到 Tampermonkey，点「详情」，打开 **「允许用户脚本」** 开关
    - 较旧版本：在 `chrome://extensions`（Edge 是 `edge://extensions`）页面右上角打开 **「开发者模式」**
 3. 点击上方的 **脚本安装链接**，会跳出 Tampermonkey 的安装页面，点 **「安装」**
-4. 打开 [AO3](https://archiveofourown.org/) 并**登录账号**，页面右上角会出现 **📊 Annual Report** 按钮，顶部导航栏也会多一个 **Annual Report**
+4. 打开 [AO3](https://archiveofourown.org/) 并**登录账号**，页面右上角会出现 **📊 Annual Report** 按钮
 
-### 📱 iPhone / iPad（Safari）
+###  iPhone / iPad / MacBook（Safari）
 
-1. 在 App Store 下载免费开源的 **Userscripts**（作者 Justin Wasack）
-2. 打开 **设置 → Safari → 扩展**，打开 **Userscripts**，权限选择「始终允许」（对所有网站，或至少对 archiveofourown.org）
-3. 用 **Safari** 打开上方的脚本安装链接，点地址栏左侧的 **拼图 / "aA" 图标**，选择 **Userscripts**，会出现安装提示，点击安装
-4. 打开 AO3 并登录，即可看到 **📊 Annual Report** 按钮
+1. 在 App Store 下载 **Userscripts**（作者 Justin Wasack）
+2. 打开 **设置 → Safari → extension（扩展）**，打开 **Userscripts**，权限选择「允许扩展」（对所有网站，或至少对 archiveofourown.org）
+3. 用 **Safari** 打开上方的脚本安装链接（谷歌不行），点地址栏左侧的 **菜单 / "aA" 图标(看iOS版本吧 不太记得了）**，点击 **Userscripts**，会出现安装提示：**点击安装** or **Tap to install**，点它！
+4. 打开 [AO3](https://archiveofourown.org/) 并**登录账号**，也可看到右上角的 **📊 Annual Report** 按钮
 
-> 💡 iOS 上不建议使用付费的 Tampermonkey，Userscripts 免费且兼容性更好。
+> 💡 也可以使用 Tampermonkey（3刀或15r），但Userscripts 免费且兼容性更好。
 
-### 🤖 安卓
+###  安卓
 
 Chrome 手机版不支持扩展，可以选择以下任一方式：
 
-- **Via 浏览器**：用 Via 打开脚本安装链接，按提示安装脚本
+- **Via 浏览器**：用 Via 打开脚本安装链接，按提示安装脚本（我也不确定，安卓的朋友可以试试）
 - **Firefox 手机版**：安装 Tampermonkey 或 Violentmonkey 扩展，再用 Firefox 打开安装链接
 
-> ⚠️ 安卓端作者未充分测试，如遇问题欢迎到 [Issues](https://github.com/youareskyblue/ao3-report/issues) 反馈。
+> ⚠️ 安卓端未测试，如遇问题欢迎到 [Issues](https://github.com/youareskyblue/ao3-report/issues) 反馈，或者也可以在社交平台上找我（最下面有我微博红薯的主页链接）。
 
 ---
 
-## 🚀 使用方法
+## 使用方法
 
-1. 登录 AO3
+1. 打开 AO3登录
 2. 点击页面右上角的 **📊 Annual Report** 按钮（或顶部导航栏的 **Annual Report**）
 3. 阅读弹出的说明，选择要生成的年份，点击确定
 4. 等待抓取完成（约 **1～5 分钟**，取决于作品数量和网络），**请不要关闭或刷新页面**
-5. 翻页查看报告；点击「分享本页」或「分享长图」生成图片，长按图片（手机）或右键（电脑）保存
+5. 翻页查看报告；点击「分享本页」或「分享长图」生成图片，点击按钮保存或长按图片（手机）或右键（电脑）保存
 
 ---
 
@@ -83,10 +83,10 @@ Chrome 手机版不支持扩展，可以选择以下任一方式：
 说明脚本管理器没装好或没开启。电脑端请确认 Tampermonkey 已安装，并完成上面第 2 步的「允许用户脚本 / 开发者模式」。
 
 **装好了但 AO3 上没有按钮？**
-请确认：① 已登录 AO3；② 脚本管理器里本脚本是开启状态；③ 刷新一下页面。
+请确认：① 已登录 AO3；② 脚本管理器里本脚本是开启状态；③ 刷新一下网页。
 
 **抓取到一半卡住 / 数据缺失 / 年份选项不全？**
-AO3 近期经过维修，内陆地区使用非常考验梯子稳定性。若梯子不稳定，可能出现数据缺漏（包括可选年份不全），这一点无法避免。可刷新页面重试，或更换梯子 / 网络环境后重新抓取。AO3 偶尔也会限制访问频率，等几分钟再试即可。
+AO3 近期经过维修，内陆地区使用非常考验梯子稳定性。若梯子不稳定，可能出现数据缺漏（包括可选年份不全），这一点无法避免。可刷新页面重试，或更换梯子/网络环境后重新抓取。AO3 偶尔也会限制访问频率，等几分钟再试即可。
 
 **为什么 Comments 数是 0 或偏少？**
 评论数据来自你的 inbox，如果清理过 inbox，则可能抓取不到。
@@ -117,7 +117,7 @@ AO3 近期经过维修，内陆地区使用非常考验梯子稳定性。若梯�
 
 ## 🐛 反馈与建议
 
-遇到问题或有建议，欢迎到 [Issues](https://github.com/youareskyblue/ao3-report/issues) 留言。反馈时请说明：设备和浏览器、脚本管理器名称、出现问题的步骤，如果有报错截图更好。
+遇到问题或有建议，欢迎到 [Issues](https://github.com/youareskyblue/ao3-report/issues) 留言，也可以通过下方的社交平台私信我。反馈时请说明：设备和浏览器、脚本管理器名称、出现问题的步骤，如果有报错截图更好。
 
 ---
 
