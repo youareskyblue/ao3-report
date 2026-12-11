@@ -25,38 +25,40 @@
 
 安装分两步：**① 安装脚本管理器 → ② 安装本脚本**。
 
-👉 **脚本安装链接（点击后按提示安装）：**
+### 👉 **脚本安装链接（先看下面的教程，按提示安装）：**
 [AO3-annual-report.user.js](https://raw.githubusercontent.com/youareskyblue/ao3-report/main/AO3-annual-report.user.js)
 
 ###  Windows电脑（Chrome / Edge）
-
+**（看不懂的可以滑下去看示意图）**
 1. 在浏览器的扩展商店里搜索 **Tampermonkey（篡改猴）**，点击「添加 / 获取」安装
    - [Chrome 应用商店](https://chromewebstore.google.com/) · [Edge](https://microsoftedge.microsoft.com/addons) 
 2. **必做！不然脚本不会运行**
-   - Chrome 138 及以上：在地址栏输入 `chrome://extensions`，找到 Tampermonkey，点「详情」，打开 **「允许用户脚本」** 开关
-   - 较旧版本：在 `chrome://extensions`（Edge 是 `edge://extensions`）页面右上角打开 **「开发者模式」**
+   - 在地址栏输入 `chrome://extensions`，找到 Tampermonkey，点「详情」，打开 **「允许用户脚本」** 开关
+   - 在 `chrome://extensions`（Edge 是 `edge://extensions`）页面打开 **「开发者模式」**
 3. 点击上方的 **脚本安装链接**，会跳出 Tampermonkey 的安装页面，点 **「安装」**
 4. 打开 [AO3](https://archiveofourown.org/) 并**登录账号**，页面右上角会出现 **📊 Annual Report** 按钮
-   
-<img width="1667" height="15288" alt="Windows系统" src="https://github.com/user-attachments/assets/a2302fc6-a27a-404b-9ec6-0fca48b4e90a" />
+
+   **Windows示意图：**
+<img width="2000" height="18342" alt="Windows系统" src="https://github.com/user-attachments/assets/a2302fc6-a27a-404b-9ec6-0fca48b4e90a" />
 
 ###  iPhone / iPad / MacBook（Safari）
 
-1. 在 App Store 下载 **Userscripts**（作者 Justin Wasack）
+1. [点击在 App Store 下载 Userscripts](https://apps.apple.com/cn/app/userscripts/id1463298887)
 2. 打开 **设置 → Safari → extension（扩展）**，打开 **Userscripts**，权限选择「允许扩展」（对所有网站，或至少对 archiveofourown.org）
-3. 用 **Safari** 打开上方的脚本安装链接（谷歌不行），点地址栏左侧的 **菜单 / "aA" 图标(看iOS版本吧 不太记得了）**，点击 **Userscripts**，会出现安装提示：**点击安装** or **Tap to install**，点它！
+3. 用 **Safari** 打开上方的脚本安装链接（谷歌不行），点地址栏旁边的 **菜单 / "aA" /拼图 图标(看iOS版本吧 不太记得了）**，点击 **Userscripts**，会出现安装提示：**点击安装** or **Tap to install**，点它！
 4. 打开 [AO3](https://archiveofourown.org/) 并**登录账号**，也可看到右上角的 **📊 Annual Report** 按钮
 
 > 💡 也可以使用 Tampermonkey（3刀或15r），但Userscripts 免费且兼容性更好。
 
-<img width="1206" height="14622" alt="iOS系统" src="https://github.com/user-attachments/assets/2bf38928-6f17-4680-9443-183b7da6ce91" />
+  **iOS示意图：**
+<img width="2000" height="24249" alt="iOS系统" src="https://github.com/user-attachments/assets/2bf38928-6f17-4680-9443-183b7da6ce91" />
 
 ###  安卓
 
 Chrome 手机版不支持扩展，可以选择以下任一方式：
 
-- **Via 浏览器**：下载via浏览器，用 Via 打开脚本安装链接，按提示安装脚本（我也不确定，安卓的朋友可以试试）
-- **Firefox 手机版**：安装 Tampermonkey 或 Violentmonkey 扩展，再用 Firefox 打开安装链接
+- **Via 浏览器**：下载via浏览器，用 Via 打开脚本安装链接，按提示安装脚本
+- **Firefox 手机版**：安装 Tampermonkey 或 Violentmonkey 扩展，再用 Firefox 打开安装链接（我也不确定，安卓的朋友可以试试）
 
 > ⚠️ 安卓端未测试，如遇问题欢迎到 [Issues](https://github.com/youareskyblue/ao3-report/issues) 反馈，或者也可以在社交平台上找我（最下面有我微博红薯的主页链接）。
 
