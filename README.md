@@ -37,6 +37,8 @@
    - 较旧版本：在 `chrome://extensions`（Edge 是 `edge://extensions`）页面右上角打开 **「开发者模式」**
 3. 点击上方的 **脚本安装链接**，会跳出 Tampermonkey 的安装页面，点 **「安装」**
 4. 打开 [AO3](https://archiveofourown.org/) 并**登录账号**，页面右上角会出现 **📊 Annual Report** 按钮
+   
+<img width="1667" height="15288" alt="Windows系统" src="https://github.com/user-attachments/assets/a2302fc6-a27a-404b-9ec6-0fca48b4e90a" />
 
 ###  iPhone / iPad / MacBook（Safari）
 
@@ -47,11 +49,13 @@
 
 > 💡 也可以使用 Tampermonkey（3刀或15r），但Userscripts 免费且兼容性更好。
 
+<img width="1206" height="14622" alt="iOS系统" src="https://github.com/user-attachments/assets/2bf38928-6f17-4680-9443-183b7da6ce91" />
+
 ###  安卓
 
 Chrome 手机版不支持扩展，可以选择以下任一方式：
 
-- **Via 浏览器**：用 Via 打开脚本安装链接，按提示安装脚本（我也不确定，安卓的朋友可以试试）
+- **Via 浏览器**：下载via浏览器，用 Via 打开脚本安装链接，按提示安装脚本（我也不确定，安卓的朋友可以试试）
 - **Firefox 手机版**：安装 Tampermonkey 或 Violentmonkey 扩展，再用 Firefox 打开安装链接
 
 > ⚠️ 安卓端未测试，如遇问题欢迎到 [Issues](https://github.com/youareskyblue/ao3-report/issues) 反馈，或者也可以在社交平台上找我（最下面有我微博红薯的主页链接）。
