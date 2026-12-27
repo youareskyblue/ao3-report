@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AO3 Annual Report
 // @namespace    https://archiveofourown.org/
-// @version      1.0.1
+// @version      1.1.1
 // @description  AO3 年度报告 选择年份 分页展示 云图 导出图片 缓存
 // @author       youareskyblue / weibo@用點心妳說不是用來吃的点心 /rednote@人有奇情六瑜
 // @homepageURL  https://github.com/youareskyblue/ao3-report
@@ -37,6 +37,10 @@
     let CLOUD_MODE = 'all';
     let TOP_SORT = 'hits';
     let LANG = 'en';
+    const REQUEST_BASE_DELAY = 1500;
+    let REQUEST_DELAY = REQUEST_BASE_DELAY;
+    let REQUEST_NEXT_ALLOWED = 0;
+    let NETWORK_STATUS_UI = null;
 
     const I18N = {
         zh: {
@@ -95,11 +99,11 @@
             ],
             noticeAccuracyList: [
                 '· <b>AO3 近期经过维修，内陆地区使用非常考验梯子稳定性。若梯子不稳定，可能出现数据缺漏（包括可选年份不全），这一点无法避免。</b>发现数据异常可刷新网页或更换梯子后重试。',
-                '· 数据抓取依赖 AO3 页面结构，若官方改版可能影响准确性。',
+                '· 数据抓取依赖 AO3 页面结构，若官方改版或者使用了皮肤可能影响准确性。',
                 '·「食用记录」里的「访问次数」由 AO3 记录，<b>只统计它认定的"最后一次访问日期"</b>，因此可能与实际有出入，若是选择以往年份，数据会偏少。',
                 '·「Comments」「Kudos」分别从你的 inbox 和 works 抓取，<b>若是清理过 inbox，则大概率抓取不到 Comments</b>。',
                 '·「Hits」「Kudos」为 AO3 统计页数值，<b>是作品发布至今的累计值</b>，并非纯粹的"年内"数值。',
-                '· 跨年连载的作品，<b>以"首次发布日期"归属年份</b>，若 2025 年开坑 2026 年完结，会计入 2025。',
+                '· 年度作品按 AO3 统计页口径：<b>该年发布过新章节的作品</b>。例如 2025 年开坑、2026 年更新，会同时计入 2025 和 2026；年度字数只统计该年发布的章节。',
             ],
             noticePrivacyList: [
                 '· 所有数据只在你本地处理，不会上传到任何服务器，脚本不会读取你的密码或敏感信息。',
@@ -119,6 +123,13 @@
             eggChangeLoading: '正在抽取新的一段…',
             eggChangeFail: '抽取失败，请稍后重试',
             eggFromAnyWork: '每次从你今年的作品中随机抽取一段',
+            incompleteTitle: '报告已生成，但以下可选数据未能完整获取：',
+            incompleteCacheSkipped: '为避免缓存不完整数据，本次结果不会写入缓存。请稍后刷新重试。',
+            optionalStats: '账号统计（statistics）',
+            optionalProfile: '入站年份（profile）',
+            optionalWorkDetails: '部分作品详情（发布日期 / Kudos）',
+            optionalComments: '评论收件箱',
+            optionalCollected: '作品集 / 匿名作品列表',
         },
         en: {
             reportTitle: 'AO3 Annual Report',
@@ -180,7 +191,7 @@
                 '· Visit count in Reading History is recorded by AO3 and only tracks the <b>last visited date</b>, so it may differ from actual reads. Numbers may be lower for past years.',
                 '· Comments and Kudos are fetched from your inbox and works. <b>If you have cleared your inbox, Comments may not be captured.</b>',
                 '· Hits and Kudos are taken from your AO3 Statistics page and are <b>cumulative since publication</b>, not strictly "within this year".',
-                '· Works spanning multiple years are <b>categorized by first publication date</b>. A work started in 2025 and finished in 2026 counts toward 2025.',
+                '· Annual works follow AO3 Statistics: a work is included when a <b>new chapter was published that year</b>. A work started in 2025 and updated in 2026 appears in both years; annual words only include chapters published that year.',
             ],
             noticePrivacyList: [
                 '· All data is processed locally in your browser and is never uploaded to any server. The script does not read your password or sensitive information.',
@@ -200,6 +211,13 @@
             eggChangeLoading: 'Picking another passage...',
             eggChangeFail: 'Failed. Please retry.',
             eggFromAnyWork: 'Randomly picked from your works of this year',
+            incompleteTitle: 'The report was generated, but some optional data could not be fetched completely:',
+            incompleteCacheSkipped: 'This result will not be cached, to avoid saving incomplete data. Please refresh and retry later.',
+            optionalStats: 'Account statistics (statistics)',
+            optionalProfile: 'Join year (profile)',
+            optionalWorkDetails: 'Some work details (publication date / kudos)',
+            optionalComments: 'Comment inbox',
+            optionalCollected: 'Collected works / anonymous work list',
         }
     };
 
@@ -214,7 +232,7 @@
 
     // localStorage
 
-    const CACHE_VERSION = 1;
+    const CACHE_VERSION = 5;
     const CACHE_TTL = 3 * 24 * 60 * 60 * 1000;
 
     function cacheKey(username, year) {
@@ -230,6 +248,14 @@
             if (data.version !== CACHE_VERSION) return null;
             if (data.username !== username) return null;
             if (data.targetYear !== year) return null;
+            const timestamp = Number(data.timestamp);
+            const age = Date.now() - timestamp;
+            if (!Number.isFinite(timestamp) || age < 0 || age >= CACHE_TTL) return null;
+            if (!Array.isArray(data.works) || !Array.isArray(data.history)) return null;
+            if (data.stats != null && typeof data.stats !== 'object') return null;
+            if (data.joinYear != null && !Number.isFinite(Number(data.joinYear))) return null;
+            if (data.kudosMapByYear != null && typeof data.kudosMapByYear !== 'object') return null;
+            if (data.commentMap != null && typeof data.commentMap !== 'object') return null;
             return data;
         } catch (e) {
             console.warn('[AO3 Report] 读缓存失败', e);
@@ -239,12 +265,12 @@
 
     function writeCache(username, year, payload) {
         try {
-            const data = Object.assign({
+            const data = Object.assign({}, payload, {
                 version: CACHE_VERSION,
                 timestamp: Date.now(),
                 username: username,
                 targetYear: year,
-            }, payload);
+            });
             localStorage.setItem(cacheKey(username, year), JSON.stringify(data));
             return true;
         } catch (e) {
@@ -335,17 +361,206 @@
 
     //4.network requests 网络请求
 
+    function isLoginOrChallengeDocument(doc, finalUrl) {
+        let pathname = '';
+        try {
+            pathname = new URL(finalUrl, 'https://archiveofourown.org').pathname.replace(/\/+$/, '');
+        } catch (e) { /* ignore */ }
+        if (/^\/users\/login$/i.test(pathname)) return true;
+
+        const loginForm = doc.querySelector(
+            'form[action="/users/login"] input[type="password"], form[action="/users/login"] #password'
+        );
+        if (loginForm && !doc.querySelector('#greeting a[href^="/users/"]')) return true;
+
+        const title = (doc.title || '').trim();
+        if (/^(just a moment|attention required|access denied)/i.test(title)
+            && doc.querySelector('#challenge-form, #challenge-running, .cf-error-details')) {
+            return true;
+        }
+        return false;
+    }
+
+    function parseRetryAfterMs(value) {
+        if (!value) return null;
+        if (/^\d+$/.test(String(value).trim())) {
+            return Math.max(0, parseInt(value, 10) * 1000);
+        }
+        const date = Date.parse(value);
+        return Number.isFinite(date) ? Math.max(0, date - Date.now()) : null;
+    }
+
+    async function waitForRequestSlot() {
+        const wait = REQUEST_NEXT_ALLOWED - Date.now();
+        if (wait > 0) await sleep(wait);
+    }
+
+    function networkWaitMessage(error, delayMs, attempt, attempts) {
+        const seconds = Math.max(1, Math.ceil(delayMs / 1000));
+        if (Number(error && error.status) === 429) {
+            return {
+                line1: `AO3 暂时限制了请求，已暂停 ${seconds} 秒后重试（第 ${attempt}/${attempts} 次）`,
+                line2: '请保持面板打开；若频繁出现，请稍后重试，或切换到更稳定的网络／代理节点。',
+            };
+        }
+        if (error && error.code === 'TIMEOUT') {
+            return {
+                line1: `请求超时，已等待 ${seconds} 秒后重试（第 ${attempt}/${attempts} 次）`,
+                line2: '可能是网络不稳定或 AO3 响应较慢；请保持页面打开，多次超时请切换网络或代理节点重试。',
+            };
+        }
+        if (Number(error && error.status) >= 500) {
+            return {
+                line1: `AO3 服务器暂时异常，已等待 ${seconds} 秒后重试（第 ${attempt}/${attempts} 次）`,
+                line2: '这不是你的报告数据问题，请继续等待或稍后重新生成。',
+            };
+        }
+        return {
+            line1: `网络连接失败，已等待 ${seconds} 秒后重试（第 ${attempt}/${attempts} 次）`,
+            line2: '请检查网络连接；如果正在使用代理或梯子，请切换稳定节点后继续等待或刷新网址重试。',
+        };
+    }
+
+    function formatFetchFailure(error, context) {
+        const status = Number(error && error.status);
+        const where = context || '所需数据';
+        if (status === 429) {
+            return {
+                title: `读取${where}时，AO3 长时间限制了请求`,
+                advice: '请保持页面打开并等待一段时间后再重试；如果频繁出现，请减少同时运行的 AO3 脚本，或切换到更稳定的网络／代理节点。',
+            };
+        }
+        if (error && error.code === 'TIMEOUT') {
+            return {
+                title: `读取${where}超时`,
+                advice: '可能是网络不稳定或 AO3 响应较慢。请检查网络；若使用代理或梯子，请切换稳定节点后重试。',
+            };
+        }
+        if (status >= 500) {
+            return {
+                title: `AO3 服务器暂时异常，无法读取${where}`,
+                advice: '这不是你的报告数据问题，请稍后重试。',
+            };
+        }
+        if (status === 403 || (error && error.code === 'AUTH_OR_CHALLENGE')) {
+            return {
+                title: `无法访问登录后的${where}`,
+                advice: '登录状态可能已经失效，或 AO3 要求重新验证。请重新登录 AO3，刷新页面后重试。',
+            };
+        }
+        if (error && error.code === 'PAGE_STRUCTURE') {
+            return {
+                title: `无法识别${where}页面结构`,
+                advice: 'AO3 页面结构可能已经变化，或返回的不是预期页面。请刷新网页后重试；如果持续出现，需要更新脚本的页面解析规则。',
+            };
+        }
+        return {
+            title: `网络异常，无法读取${where}`,
+            advice: '请检查网络连接；如果正在使用代理或梯子，请切换稳定节点，等待片刻后重试。本次不会生成不完整报告或写入缓存。',
+        };
+    }
+
     async function fetchDoc(url) {
+        await waitForRequestSlot();
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 15000);
+        let timedOut = false;
+        const timer = setTimeout(() => {
+            timedOut = true;
+            controller.abort();
+        }, 15000);
         try {
             const res = await fetch(url, { credentials: 'include', signal: controller.signal });
-            clearTimeout(timer);
-            return new DOMParser().parseFromString(await res.text(), 'text/html');
+            if (!res.ok) {
+                const err = new Error(`HTTP ${res.status} (${url})`);
+                err.status = res.status;
+                err.url = url;
+                err.retryAfterMs = parseRetryAfterMs(
+                    res.headers && typeof res.headers.get === 'function'
+                        ? res.headers.get('Retry-After')
+                        : null
+                );
+                throw err;
+            }
+            const finalUrl = res.url || url;
+            const doc = new DOMParser().parseFromString(await res.text(), 'text/html');
+            if (isLoginOrChallengeDocument(doc, finalUrl)) {
+                const err = new Error(`AO3 login or anti-bot page returned for ${url}`);
+                err.code = 'AUTH_OR_CHALLENGE';
+                err.url = url;
+                err.retryable = false;
+                throw err;
+            }
+            return doc;
         } catch (e) {
-            clearTimeout(timer);
+            if (timedOut && e && e.name === 'AbortError') {
+                const err = new Error(`Request timed out (${url})`);
+                err.code = 'TIMEOUT';
+                err.url = url;
+                err.retryable = true;
+                throw err;
+            }
+            if (e && !e.status && e.code !== 'AUTH_OR_CHALLENGE') {
+                e.code = e.code || 'NETWORK';
+                e.url = url;
+                e.retryable = true;
+            }
             throw e;
+        } finally {
+            clearTimeout(timer);
+            REQUEST_NEXT_ALLOWED = Math.max(REQUEST_NEXT_ALLOWED, Date.now() + REQUEST_DELAY);
         }
+    }
+
+    function isRetryableFetchError(error) {
+        if (cancelled || !error) return false;
+        if (error.retryable === false) return false;
+        const status = Number(error.status);
+        if (status) {
+            return status === 408 || status === 425 || status === 429 || status >= 500;
+        }
+        return true;
+    }
+
+    async function fetchDocWithRetry(url, attempts = 4) {
+        let lastError;
+        let displayedWait = false;
+        for (let attempt = 1; attempt <= attempts; attempt++) {
+            try {
+                const doc = await fetchDoc(url);
+                if (REQUEST_DELAY > REQUEST_BASE_DELAY) {
+                    REQUEST_DELAY = Math.max(
+                        REQUEST_BASE_DELAY,
+                        Math.round(REQUEST_DELAY * 0.8)
+                    );
+                }
+                if (displayedWait && NETWORK_STATUS_UI && NETWORK_STATUS_UI.restore) {
+                    NETWORK_STATUS_UI.restore();
+                }
+                return doc;
+            } catch (e) {
+                lastError = e;
+                if (!isRetryableFetchError(e) || attempt >= attempts) break;
+                let delay;
+                if (Number(e.status) === 429) {
+                    delay = e.retryAfterMs != null
+                        ? Math.max(1000, e.retryAfterMs)
+                        : Math.min(40000, 10000 * Math.pow(2, attempt - 1));
+                    REQUEST_DELAY = Math.min(6000, Math.max(REQUEST_DELAY * 2, 3000));
+                } else {
+                    delay = Math.min(15000, 2000 * Math.pow(2, attempt - 1));
+                }
+                REQUEST_NEXT_ALLOWED = Math.max(REQUEST_NEXT_ALLOWED, Date.now() + delay);
+                const message = networkWaitMessage(e, delay, attempt, attempts);
+                displayedWait = true;
+                if (NETWORK_STATUS_UI && NETWORK_STATUS_UI.wait) {
+                    NETWORK_STATUS_UI.wait(message.line1, message.line2);
+                }
+                console.warn(`[AO3 Report] ${message.line1}`, e);
+                await sleep(delay);
+                if (cancelled) break;
+            }
+        }
+        throw lastError;
     }
 
     function loadScriptWithTimeout(url, timeout = 5000) {
@@ -419,6 +634,7 @@
             }
         } catch (err) {
             console.warn('[AO3 Report] 标签提取失败', err);
+            throw new Error('标签结构无法解析');
         }
         return { fandoms, relationships, categories, ratings, additional, series };
     }
@@ -431,6 +647,14 @@
                 const titleEl = el.querySelector('h4.heading a, .header h4 a');
                 const title = titleEl ? titleEl.textContent.trim() : '未知作品';
                 const link = titleEl ? titleEl.href : '';
+                const idMatch = link.match(/\/works\/(\d+)/);
+                const workId = idMatch ? idMatch[1] : null;
+                const authorEl = el.querySelector('.byline a[rel="author"], .byline a, h5.byline a');
+                const author = authorEl ? authorEl.textContent.trim() : '';
+                const bylineEl = el.querySelector('.byline, h5.byline');
+                const bylineText = bylineEl ? bylineEl.textContent.trim() : '';
+                const isAnonymous = /\bAnonymous\b/i.test(author)
+                    || /\bAnonymous\b/i.test(bylineText);
 
                 const dateEl = el.querySelector('p.datetime, .datetime, time, [datetime]');
                 const dateText = dateEl ? (dateEl.getAttribute('datetime') || dateEl.textContent) : '';
@@ -450,7 +674,7 @@
                 const b = text.match(/Bookmarks:\s*([\d,]+)/i);
 
                 out.push({
-                    title, link, year, dateText, rating, isMature,
+                    workId, title, link, author, isAnonymous, year, dateText, rating, isMature,
                     words: w ? parseNum(w[1]) : 0,
                     chapters: c ? parseInt(c[1], 10) : 0,
                     totalChapters: cFull ? parseInt(cFull[2], 10) : 0,
@@ -466,6 +690,7 @@
                 });
             } catch (err) {
                 console.warn('[AO3 Report] 解析作品失败', err);
+                throw new Error('works 列表中存在无法解析的作品条目');
             }
         });
         return out;
@@ -516,16 +741,141 @@
                 });
             } catch (err) {
                 console.warn('[AO3 Report] 解析历史失败', err);
+                throw new Error('readings 列表中包含无法解析的历史条目');
             }
         });
         return out;
     }
 
-    function parseStatistics(doc) {
-        const result = { byYear: {}, allYears: {} };
+    function mergeCollectedWorks(works, collected) {
+        const workById = new Map(
+            works.filter((w) => w.workId).map((w) => [String(w.workId), w])
+        );
+        collected.forEach((w) => {
+            const id = w.workId ? String(w.workId) : '';
+            if (id && workById.has(id)) {
+                if (w.isAnonymous) workById.get(id).isAnonymous = true;
+                return;
+            }
+            works.push(w);
+            if (id) workById.set(id, w);
+        });
+        return works;
+    }
+
+    function parseStatistics(doc, requestedYear) {
+        const result = { byYear: {}, allYears: {}, years: [], recognized: false };
+        const pageText = ((doc.body && doc.body.textContent) || '').replace(/\s+/g, ' ');
+
+        // AO3空统计页 没有作品或所选年份没有发布章节
+        if (/you currently have no works posted|no works posted to the archive|no statistics|statistics (?:will|are not)|no (?:data|results?) (?:to|available)|not enough data/i.test(pageText)) {
+            result.recognized = true;
+            const empty = {
+                Works: 0, Words: 0, Kudos: 0, 'Comment Threads': 0,
+                Bookmarks: 0, Subscriptions: 0, Hits: 0,
+                workIds: [], workStats: {},
+            };
+            if (requestedYear) result.byYear[String(requestedYear)] = empty;
+            else result.allYears = empty;
+            return result;
+        }
+
+        const yearNav = doc.querySelector('ol.year.actions');
+        const totalsDl = doc.querySelector('dl.statistics.meta.group');
+        if (yearNav || totalsDl) {
+            const years = [];
+            const yearItems = doc.querySelectorAll('ol.year.actions li a, ol.year.actions li .current');
+            yearItems.forEach((el) => {
+                const m = (el.textContent || '').trim().match(/^(\d{4})$/);
+                if (m && !years.includes(m[1])) years.push(m[1]);
+            });
+            result.years = years.sort((a, b) => Number(b) - Number(a));
+
+            const currentEl = doc.querySelector('ol.year.actions .current');
+            const currentText = currentEl ? (currentEl.textContent || '').trim() : '';
+            const currentYear = /^\d{4}$/.test(currentText) ? currentText : 'all';
+            if (requestedYear && currentYear !== String(requestedYear)) {
+                
+                return result;
+            }
+
+            const totals = {};
+            if (totalsDl) {
+                const dts = Array.from(totalsDl.querySelectorAll('dt'));
+                const dds = Array.from(totalsDl.querySelectorAll('dd'));
+                dts.forEach((dt, i) => {
+                    if (!dds[i]) return;
+                    const label = (dt.textContent || '').replace(/[:：]\s*$/, '').trim();
+                    const cls = ` ${(dt.getAttribute('class') || '').toLowerCase()} `;
+                    let key = label;
+                    if (cls.includes(' user_subscriptions ') || cls.includes(' user subscriptions ')) key = 'User Subscriptions';
+                    else if (cls.includes(' kudos ')) key = 'Kudos';
+                    else if (cls.includes(' comment_thread_count ') || cls.includes(' comment thread count ') || cls.includes(' comments ')) key = 'Comment Threads';
+                    else if (cls.includes(' bookmarks ')) key = 'Bookmarks';
+                    else if (cls.includes(' subscriptions ')) key = 'Subscriptions';
+                    else if (cls.includes(' words ') || cls.includes(' word_count ') || cls.includes(' word count ')) key = 'Word Count';
+                    else if (cls.includes(' hits ')) key = 'Hits';
+                    totals[key] = parseNum(dds[i].textContent);
+                });
+            }
+            const entry = {
+                Works: 0,
+                Words: totals['Word Count'] != null ? totals['Word Count'] : 0,
+                Kudos: totals['Kudos'] != null ? totals['Kudos'] : 0,
+                'Comment Threads': totals['Comment Threads'] != null ? totals['Comment Threads'] : 0,
+                Bookmarks: totals['Bookmarks'] != null ? totals['Bookmarks'] : 0,
+                Subscriptions: totals['Subscriptions'] != null ? totals['Subscriptions'] : 0,
+                Hits: totals['Hits'] != null ? totals['Hits'] : 0,
+                workIds: [],
+                workStats: {},
+            };
+
+            const rows = doc.querySelectorAll('ul.statistics.index.group ul.index > li');
+            rows.forEach((row) => {
+                const link = row.querySelector('dt a[href*="/works/"]');
+                if (!link) return;
+                const idMatch = (link.getAttribute('href') || '').match(/\/works\/(\d+)/);
+                if (!idMatch || entry.workStats[idMatch[1]]) return;
+                const workId = idMatch[1];
+                const perWork = {
+                    title: (link.textContent || '').trim(),
+                    words: 0,
+                    hits: 0,
+                    kudos: 0,
+                    comments: 0,
+                    bookmarks: 0,
+                };
+                const wordsEl = row.querySelector('dt .words');
+                if (wordsEl) perWork.words = parseNum(wordsEl.textContent);
+                const statsDl = row.querySelector('dl.stats');
+                if (statsDl) {
+                    const dts = Array.from(statsDl.querySelectorAll('dt'));
+                    const dds = Array.from(statsDl.querySelectorAll('dd'));
+                    dts.forEach((dt, i) => {
+                        if (!dds[i]) return;
+                        const label = (dt.textContent || '').replace(/[:：]\s*$/, '').trim().toLowerCase();
+                        const cls = ` ${(dt.getAttribute('class') || '').toLowerCase()} `;
+                        const value = parseNum(dds[i].textContent);
+                        if (cls.includes(' hits ') || label === 'hits') perWork.hits = value;
+                        else if (cls.includes(' kudos ') || label === 'kudos') perWork.kudos = value;
+                        else if (cls.includes(' comments ') || label === 'comment threads' || label === 'comments') perWork.comments = value;
+                        else if (cls.includes(' bookmarks ') || label === 'bookmarks') perWork.bookmarks = value;
+                    });
+                }
+                entry.workIds.push(workId);
+                entry.workStats[workId] = perWork;
+            });
+            entry.Works = entry.workIds.length;
+
+            if (currentYear === 'all') result.allYears = entry;
+            else result.byYear[currentYear] = entry;
+            result.selectedYear = currentYear;
+            result.recognized = true;
+            return result;
+        }
+
         const table = doc.querySelector('table');
         if (!table) return result;
-
         const headerCells = Array.from(table.querySelectorAll('thead th'));
         const years = headerCells.map((th) => {
             const t = th.textContent.trim();
@@ -534,7 +884,7 @@
             return m ? m[1] : null;
         });
         if (years.length === 0) return result;
-
+        result.recognized = true;
         table.querySelectorAll('tbody tr').forEach((tr) => {
             const labelEl = tr.querySelector('th');
             if (!labelEl) return;
@@ -572,70 +922,129 @@
 
     //6.详情页 Kudos/date/chapters
 
-    async function fetchWorkDetails(url) {
-        try {
-            const doc = await fetchDoc(url);
-            const result = { kudosNames: [], publishedDate: '', chapterLinks: [] };
+    function parseChapterIndexDates(doc) {
+        const rows = doc.querySelectorAll(
+            'ol.chapter.index.group > li, ol.chapter.index li, #chapter-index li, ol.index.group > li'
+        );
+        if (!rows || rows.length === 0) {
+            const err = new Error('章节索引页结构无法识别');
+            err.code = 'PAGE_STRUCTURE';
+            throw err;
+        }
+        const dates = [];
+        rows.forEach((row) => {
+            const text = row.textContent || '';
+            const match = text.match(/\((\d{4}-\d{2}-\d{2})\)/) || text.match(/\b(\d{4}-\d{2}-\d{2})\b/);
+            if (match) dates.push(match[1]);
+        });
+        if (dates.length === 0) {
+            const err = new Error('章节索引页未找到章节发布日期');
+            err.code = 'PAGE_STRUCTURE';
+            throw err;
+        }
+        return dates.sort();
+    }
 
-            let kudosBlock = doc.getElementById('kudos');
-            if (!kudosBlock || !kudosBlock.querySelector('a[href*="/users/"]')) {
-                kudosBlock = doc.querySelector('p.kudos, span.kudos, div.kudos');
-            }
-            if (!kudosBlock || !kudosBlock.querySelector('a[href*="/users/"]')) {
-                const paras = doc.querySelectorAll('p');
-                for (const p of paras) {
-                    if ((p.textContent || '').indexOf('left kudos on this work') !== -1) {
-                        kudosBlock = p;
-                        break;
-                    }
+    async function fetchWorkChapterDates(workId) {
+        const url = `https://archiveofourown.org/works/${workId}/navigate`;
+        const doc = await fetchDocWithRetry(url, 4);
+        return parseChapterIndexDates(doc);
+    }
+
+    function parseWorkPageMetadata(doc) {
+        const root = doc.querySelector('.work.meta.group') || doc.querySelector('#main') || doc.body;
+        const tags = extractTags(root);
+        const rating = tags.ratings[0] || '';
+        return {
+            rating,
+            isMature: /Mature|Explicit|Not Rated/i.test(rating),
+            relationships: tags.relationships,
+            fandoms: tags.fandoms,
+            categories: tags.categories,
+            additional: tags.additional,
+            series: tags.series,
+        };
+    }
+
+    async function fetchWorkDetails(url) {
+        const doc = await fetchDocWithRetry(url, 4);
+        if (!doc.querySelector('#workskin, .work.meta.group, #main.works-show, #chapter_index, dd.chapters')) {
+            const err = new Error(`作品详情页结构无法识别: ${url}`);
+            err.code = 'PAGE_STRUCTURE';
+            throw err;
+        }
+        const result = {
+            kudosNames: [],
+            publishedDate: '',
+            chapterLinks: [],
+            chapters: null,
+            totalChapters: null,
+            completed: false,
+            metadata: parseWorkPageMetadata(doc),
+        };
+
+        let kudosBlock = doc.getElementById('kudos');
+        if (!kudosBlock || !kudosBlock.querySelector('a[href*="/users/"]')) {
+            kudosBlock = doc.querySelector('p.kudos, span.kudos, div.kudos');
+        }
+        if (!kudosBlock || !kudosBlock.querySelector('a[href*="/users/"]')) {
+            const paras = doc.querySelectorAll('p');
+            for (const p of paras) {
+                if ((p.textContent || '').indexOf('left kudos on this work') !== -1) {
+                    kudosBlock = p;
+                    break;
                 }
             }
-            if (kudosBlock) {
-                const seenK = {};
-                kudosBlock.querySelectorAll('a[href*="/users/"]').forEach((a) => {
-                    const n = (a.textContent || '').trim();
-                    if (!n || n.length > 64) return;
-                    if (seenK[n]) return;
-                    seenK[n] = true;
-                    result.kudosNames.push(n);
-                });
-            }
-
-            const metaText = (doc.querySelector('.work.meta.group') || doc.body).textContent || '';
-            const pubMatch = metaText.match(/Published[:\s]*(\d{4}-\d{2}-\d{2})/);
-            if (pubMatch) result.publishedDate = pubMatch[1];
-
-            doc.querySelectorAll('#chapter_index option, select#selected_id option').forEach((opt) => {
-                const v = opt.getAttribute('value');
-                if (!v) return;
-                let fullUrl;
-                if (/^https?:/.test(v)) fullUrl = v;
-                else if (/^\d+$/.test(v)) fullUrl = `https://archiveofourown.org/works/${url.match(/\/works\/(\d+)/)?.[1]}/chapters/${v}`;
-                else fullUrl = `https://archiveofourown.org${v.startsWith('/') ? '' : '/'}${v}`;
-                if (fullUrl) result.chapterLinks.push(fullUrl);
-            });
-
-            return result;
-        } catch (e) {
-            console.warn('[AO3 Report] 详情页抓取失败', url, e);
-            return { kudosNames: [], publishedDate: '', chapterLinks: [] };
         }
+        if (kudosBlock) {
+            const seenK = {};
+            kudosBlock.querySelectorAll('a[href*="/users/"]').forEach((a) => {
+                const n = (a.textContent || '').trim();
+                if (!n || n.length > 64) return;
+                if (seenK[n]) return;
+                seenK[n] = true;
+                result.kudosNames.push(n);
+            });
+        }
+
+        const metaText = (doc.querySelector('.work.meta.group') || doc.body).textContent || '';
+        const pubMatch = metaText.match(/Published[:\s]*(\d{4}-\d{2}-\d{2})/);
+        if (pubMatch) result.publishedDate = pubMatch[1];
+        result.completed = /Completed[:\s]*\d{4}-\d{2}-\d{2}/i.test(metaText);
+        const chaptersEl = doc.querySelector('dd.chapters');
+        const chaptersMatch = ((chaptersEl && chaptersEl.textContent) || '').match(/(\d+)\s*\/\s*(\d+)/);
+        if (chaptersMatch) {
+            result.chapters = parseInt(chaptersMatch[1], 10);
+            result.totalChapters = parseInt(chaptersMatch[2], 10);
+        }
+
+        doc.querySelectorAll('#chapter_index option, select#selected_id option').forEach((opt) => {
+            const v = opt.getAttribute('value');
+            if (!v) return;
+            let fullUrl;
+            if (/^https?:/.test(v)) fullUrl = v;
+            else if (/^\d+$/.test(v)) fullUrl = `https://archiveofourown.org/works/${url.match(/\/works\/(\d+)/)?.[1]}/chapters/${v}`;
+            else fullUrl = `https://archiveofourown.org${v.startsWith('/') ? '' : '/'}${v}`;
+            if (fullUrl) result.chapterLinks.push(fullUrl);
+        });
+
+        return result;
     }
 
     async function fetchChapterParagraphs(url) {
-        try {
-            const doc = await fetchDoc(url);
-            const container = doc.querySelector('#chapters .userstuff, #chapters, div.chapter .userstuff');
-            if (!container) return [];
-            const paras = [];
-            container.querySelectorAll('p').forEach((p) => {
-                const txt = (p.textContent || '').replace(/\s+/g, ' ').trim();
-                if (txt) paras.push(txt);
-            });
-            return paras;
-        } catch (e) {
-            return [];
+        const doc = await fetchDocWithRetry(url, 4);
+        const container = doc.querySelector('#chapters .userstuff, #chapters, div.chapter .userstuff');
+        if (!container) {
+            const err = new Error(`章节正文结构无法识别: ${url}`);
+            err.code = 'PAGE_STRUCTURE';
+            throw err;
         }
+        const paras = [];
+        container.querySelectorAll('p').forEach((p) => {
+            const txt = (p.textContent || '').replace(/\s+/g, ' ').trim();
+            if (txt) paras.push(txt);
+        });
+        return paras;
     }
 
     //7.评论抓取
@@ -659,6 +1068,51 @@
         return Math.floor((now - date) / (1000 * 60 * 60 * 24));
     }
 
+    function getNextPageUrl(doc, currentUrl, currentPage) {
+        const next = doc.querySelector('a.next_page, a.next, li.next a, a[rel="next"]');
+        if (!next) return null;
+        const href = next.getAttribute('href');
+        if (href && href !== '#') {
+            try {
+                const resolved = new URL(href, currentUrl);
+                resolved.hash = '';
+                return resolved.href;
+            } catch (e) { /* use generated page URL */ }
+        }
+        const fallback = new URL(currentUrl);
+        fallback.searchParams.set('page', String(currentPage + 1));
+        fallback.hash = '';
+        return fallback.href;
+    }
+
+    function isConfirmedEmptyListingPage(doc, label) {
+        const text = ((doc.body && doc.body.textContent) || '').replace(/\s+/g, ' ');
+        if (label === 'inbox') {
+            if (/no (?:messages?|comments?|items?).{0,20}(?:found|yet)|no (?:messages?|comments?) (?:in|are|were)|(?:inbox|messages?).{0,20}(?:is|are) empty|you (?:have no|do not have any) (?:messages?|comments?)/i.test(text)) {
+                return true;
+            }
+            const containers = doc.querySelectorAll(
+                '#inbox ol.index.group, #inbox ul.index.group, ol.comment.index.group, ol.messages.index.group'
+            );
+            for (const list of containers) {
+                if (list.children.length === 0) return true;
+            }
+            return false;
+        }
+        if (/no (?:works?|results?|history|readings?|items?).{0,20}(?:found|yet)|(?:hasn['’]t|has not|doesn['’]t have|does not have) any (?:works?|history|readings?)|no (?:reading )?history (?:found|available)|there are no (?:works?|results?|history|readings?)/i.test(text)) {
+            return true;
+        }
+
+        const selectors = label === 'works'
+            ? 'ol.work.index, ol.works.index, ol.index.group, #works-index'
+            : 'ol.reading.index, ol.readings.index, ol.work.index, ol.index.group, #user-readings';
+        const containers = doc.querySelectorAll(selectors);
+        for (const list of containers) {
+            if (list.children.length === 0) return true;
+        }
+        return false;
+    }
+
     async function fetchInboxCommenters(base, username, onProgress) {
         const commentMap = {};
 
@@ -666,18 +1120,30 @@
         const dEnd = daysSince(new Date(TARGET_YEAR, 11, 31));
 
         let page = 1;
+        let currentUrl = `${base}/inbox?page=1`;
+        const visitedUrls = new Set([currentUrl]);
         while (page <= 100) {
             if (cancelled) break;
             onProgress && onProgress(page, Object.keys(commentMap).length);
-            const url = `${base}/inbox?page=${page}`;
             let doc;
             try {
-                doc = await fetchDoc(url);
+                doc = await fetchDocWithRetry(currentUrl, 4);
             } catch (e) {
-                break;
+                const err = new Error(`评论收件箱第 ${page} 页读取失败`);
+                err.cause = e;
+                throw err;
             }
 
             const items = doc.querySelectorAll('li.comment, #inbox li, .inbox li');
+            const nextUrl = getNextPageUrl(doc, currentUrl, page);
+            if (items.length === 0) {
+                if (page > 1 || nextUrl || !isConfirmedEmptyListingPage(doc, 'inbox')) {
+                    const err = new Error(`评论收件箱第 ${page} 页结构无法识别`);
+                    err.code = 'PAGE_STRUCTURE';
+                    throw err;
+                }
+                break;
+            }
             let found = 0;
             let hitOldComment = false;
 
@@ -708,10 +1174,11 @@
             });
 
             if (hitOldComment) break;
-            if (found === 0 && !hitOldComment) {
-                if (!doc.querySelector('a.next_page, li.next a')) break;
-            }
-            if (!doc.querySelector('a.next_page, li.next a')) break;
+            if (!nextUrl) break;
+            if (page >= 100) throw new Error('评论收件箱超过 100 页，已中止以避免返回不完整数据');
+            if (visitedUrls.has(nextUrl)) throw new Error('评论收件箱分页链接发生循环，已中止以避免重复抓取');
+            visitedUrls.add(nextUrl);
+            currentUrl = nextUrl;
             page++;
             await sleep(800);
         }
@@ -723,30 +1190,44 @@
     async function fetchAllPages(baseUrl, parser, label, onProgress) {
         const all = [];
         let page = 1;
-        let consecutiveFail = 0;
+        let currentUrl = `${baseUrl}${baseUrl.includes('?') ? '&' : '?'}page=1`;
+        const visitedUrls = new Set([currentUrl]);
 
         while (page <= 200) {
             if (cancelled) throw new Error('cancelled');
             onProgress && onProgress(label, page, all.length);
 
-            const url = `${baseUrl}${baseUrl.includes('?') ? '&' : '?'}page=${page}`;
-            let doc = null;
+            let doc;
             try {
-                doc = await fetchDoc(url);
-                consecutiveFail = 0;
+                doc = await fetchDocWithRetry(currentUrl, 4);
             } catch (e) {
-                consecutiveFail++;
-                if (consecutiveFail >= 3) break;
-                page++;
-                await sleep(800);
-                continue;
+                const err = new Error(`${label} 第 ${page} 页读取失败`);
+                err.cause = e;
+                err.page = page;
+                err.status = e && e.status;
+                err.code = e && e.code;
+                err.retryAfterMs = e && e.retryAfterMs;
+                throw err;
             }
 
             const items = parser(doc);
-            if (items.length === 0) break;
+            const nextUrl = getNextPageUrl(doc, currentUrl, page);
+            if (items.length === 0) {
+                if (page > 1 || nextUrl || !isConfirmedEmptyListingPage(doc, label)) {
+                    const err = new Error(`${label} 第 ${page} 页结构无法识别，未将该页视为空数据`);
+                    err.code = 'PAGE_STRUCTURE';
+                    err.page = page;
+                    throw err;
+                }
+                return all;
+            }
             all.push(...items);
 
-            if (!doc.querySelector('a.next_page, li.next a')) break;
+            if (!nextUrl) return all;
+            if (page >= 200) throw new Error(`${label} 超过 200 页，已中止以避免返回不完整数据`);
+            if (visitedUrls.has(nextUrl)) throw new Error(`${label} 分页链接发生循环，已中止以避免重复抓取`);
+            visitedUrls.add(nextUrl);
+            currentUrl = nextUrl;
             page++;
             await sleep(800);
         }
@@ -1061,12 +1542,28 @@
     //10. 报告数据
 
     function buildReport(username, works, history, bookmarkCount, stats, joinYear, kudosMapByYear, commentMap) {
-        const yearWorks = works.filter((w) => w.year === TARGET_YEAR);
+        const yStats = (stats && stats.byYear && stats.byYear[String(TARGET_YEAR)]) || {};
+        const activeWorkIds = Array.isArray(yStats.workIds) ? new Set(yStats.workIds.map(String)) : null;
+        const selectedYearWorks = activeWorkIds
+            ? works.filter((w) => w.workId && activeWorkIds.has(String(w.workId)))
+            : works.filter((w) => w.year === TARGET_YEAR);
+        const yearWorks = selectedYearWorks.map((w) => {
+            const statsWork = yStats.workStats && w.workId ? yStats.workStats[String(w.workId)] : null;
+            return Object.assign({}, w, statsWork ? {
+                words: statsWork.words,
+                hits: statsWork.hits,
+                kudos: statsWork.kudos,
+                comments: statsWork.comments,
+                bookmarks: statsWork.bookmarks,
+            } : {}, {
+                chapters: w.annualChapters || 0,
+                publishedDate: w.firstAnnualChapterDate || w.publishedDate || '',
+            });
+        });
         const yearHistory = history.filter((h) =>
             h.lastVisitedYear === null || h.lastVisitedYear === TARGET_YEAR
         );
 
-        const yStats = (stats && stats.byYear && stats.byYear[String(TARGET_YEAR)]) || {};
         const lastYearStats = (stats && stats.byYear && stats.byYear[String(TARGET_YEAR - 1)]) || {};
 
         const totalWorks = yStats['Works'] != null ? yStats['Works'] : yearWorks.length;
@@ -1079,9 +1576,18 @@
         const totalHits = yStats['Hits'] != null ? yStats['Hits'] : yearWorks.reduce((s, w) => s + w.hits, 0);
         const subscriptions = yStats['Subscriptions'] != null ? yStats['Subscriptions'] : 0;
 
-        const totalChapters = yearWorks.reduce((s, w) => s + w.chapters, 0);
-        const completedWorks = yearWorks.filter((w) => w.totalChapters > 0 && w.chapters === w.totalChapters).length;
+        const totalChapters = selectedYearWorks.reduce((s, w) => s + (w.annualChapters || 0), 0);
+        const completedWorks = selectedYearWorks.filter((w) => w.completedInYear).length;
+        const anonymousWorkCount = yearWorks.filter((w) => w.isAnonymous).length;
         const avgWordsPerChapter = totalChapters ? Math.round(totalWords / totalChapters) : 0;
+        const updateDateSet = new Set();
+        selectedYearWorks.forEach((w) => {
+            (w.annualChapterDates || []).forEach((date) => updateDateSet.add(date));
+        });
+        const updateDays = updateDateSet.size;
+        const longestUpdateSpan = selectedYearWorks
+            .filter((w) => w.annualUpdateSpanDays > 0 && w.firstAnnualChapterDate && w.lastAnnualChapterDate)
+            .sort((a, b) => b.annualUpdateSpanDays - a.annualUpdateSpanDays)[0] || null;
 
         const firstYear = joinYear;
         const yearsOnAO3 = firstYear ? TARGET_YEAR - firstYear + 1 : null;
@@ -1410,6 +1916,8 @@
         return {
             firstYear, yearsOnAO3,
             totalWorks, totalWords, totalChapters, completedWorks, avgWordsPerChapter,
+            anonymousWorkCount,
+            updateDays, longestUpdateSpan,
             totalKudos, totalComments, totalBookmarks, totalHits,
             subscriptions,
             matureCount, matureRatio, completeRatio,
@@ -1585,7 +2093,7 @@
             cancelled = false;
             currentPage = 0;
             reportData = null;
-            runReport();
+            runReportSafely();
         };
         document.getElementById('ao3-report-lang').onclick = async () => {
             LANG = LANG === 'zh' ? 'en' : 'zh';
@@ -1734,7 +2242,7 @@
             footer.innerHTML = `
                 <div style="width:100%;text-align:center;font-size:10px;color:#777;line-height:1.8;">
                     开发者：<a href="https://weibo.com/u/5553803506" target="_blank" rel="noopener" style="color:#900;">微博 ${MY_ID}</a>  ·  <a href="https://xhslink.cn/o/4iX3kxsCVzt" target="_blank" rel="noopener" style="color:#900;">小红书 @人有奇情六瑜</a>  ·  仅自用请勿商用<br>
-                    抓取过程中慎点刷新/退出 会清除已有进度哦
+                    抓取过程中慎点刷新/退出 会清除已有进度哦 若一直卡着 也许可以更换梯子刷新重试~
                 </div>
             `;
             return;
@@ -2317,18 +2825,30 @@
         let html = pageHeader('🍳 做饭记录');
         const lines = [];
 
-        let firstLine = `这一年，你公开发布了 <b class="hl">${fmtCount(r.totalWorks)}</b> 个新作品，开了 <b class="hl">${fmtCount(r.totalChapters)}</b> 个章节，写下了 <b class="hl">${fmtCount(r.totalWords)}</b> 字`;
+        let firstLine = `这一年，你在 <b class="hl">${fmtCount(r.totalWorks)}</b> 个作品里发布了 <b class="hl">${fmtCount(r.totalChapters)}</b> 个新章节，写下了 <b class="hl">${fmtCount(r.totalWords)}</b> 字`;
         if (r.avgWordsPerChapter > 0) {
             firstLine += `，平均每章 <b class="hl">${fmtCount(r.avgWordsPerChapter)}</b> 字`;
         }
         firstLine += '。';
         lines.push(firstLine);
+        if (r.anonymousWorkCount > 0) {
+            lines.push(`其中，有 <b class="hl">${fmtCount(r.anonymousWorkCount)}</b> 个是匿名作品。`);
+        }
 
         lines.push(`今年，你一共完结了 <b class="hl">${fmtCount(r.completedWorks)}</b> 个作品。`);
 
+        if (r.longestWork) {
+            const longLink = r.longestWork.link
+                ? `<a href="${r.longestWork.link}" target="_blank" rel="noopener"
+                      style="color:#900;text-decoration:none;
+                             border-bottom:1px dashed #c88;"><b class="hl">${r.longestWork.title}</b></a>`
+                : `<b class="hl">${r.longestWork.title}</b>`;
+            lines.push(`你写下最多字的作品是《${longLink}》，足足 <b class="hl">${fmtCount(r.longestWork.words)}</b> 字。`);
+        }
+
         if (r.firstWork) {
             const d = (r.firstWork.publishedDate || r.firstWork.dateText || '').replace(/-/g, '.');
-            const isFinished = r.firstWork.totalChapters > 0 && r.firstWork.chapters === r.firstWork.totalChapters;
+            const isFinished = !!r.firstWork.completedInYear;
             const tail = isFinished ? '，已经完结。' : '，还没有完结，要记得填坑哦，大家还在等你。';
             const firstLink = r.firstWork.link
                 ? `<a href="${r.firstWork.link}" target="_blank" rel="noopener"
@@ -2346,13 +2866,18 @@
     function pageCooking2(r) {
         let html = pageHeader('🍳 做饭记录');
         const lines = [];
-        if (r.longestWork) {
-            const longLink = r.longestWork.link
-                ? `<a href="${r.longestWork.link}" target="_blank" rel="noopener"
-                      style="color:#900;text-decoration:none;
-                             border-bottom:1px dashed #c88;"><b class="hl">${r.longestWork.title}</b></a>`
-                : `<b class="hl">${r.longestWork.title}</b>`;
-            lines.push(`你写下最多字的作品是《${longLink}》，足足 <b class="hl">${fmtCount(r.longestWork.words)}</b> 字。`);
+        if (r.updateDays > 0) {
+            lines.push(`这一年，你有 <b class="hl">${fmtCount(r.updateDays)}</b> 天发布了新章节。`);
+        }
+        if (r.longestUpdateSpan) {
+            const spanWork = r.longestUpdateSpan;
+            const spanLink = spanWork.link
+                ? `<a href="${spanWork.link}" target="_blank" rel="noopener"
+                      style="color:#900;text-decoration:none;border-bottom:1px dashed #c88;"><b class="hl">${spanWork.title}</b></a>`
+                : `<b class="hl">${spanWork.title}</b>`;
+            const start = (spanWork.firstAnnualChapterDate || '').replace(/-/g, '.');
+            const end = (spanWork.lastAnnualChapterDate || '').replace(/-/g, '.');
+            lines.push(`更新跨度最长的是《${spanLink}》，从 <b class="hl">${start}</b> 到 <b class="hl">${end}</b>，共 <b class="hl">${fmtCount(spanWork.annualUpdateSpanDays)}</b> 天。`);
         }
         if (r.topCP) {
             lines.push(`你写得最多的 CP 是 <b class="hl">${r.topCP}</b>。`);
@@ -3160,7 +3685,7 @@
         });
     }
 
-    // 17.彩蛋 复活吧！
+    // 17.彩蛋 Easter egg！复活吧！
 
     async function buildEasterEgg(yearWorks) {
         const countWords = (s) => {
@@ -3196,7 +3721,7 @@
 
         let detail;
         try {
-            detail = await fetchDoc(work.link).then((doc) => {
+            detail = await fetchDocWithRetry(work.link, 4).then((doc) => {
                 const links = [];
                 doc.querySelectorAll('#chapter_index option, select#selected_id option').forEach((opt) => {
                     const v = opt.getAttribute('value');
@@ -3281,7 +3806,7 @@
 
         let chapterLinks = [];
         try {
-            const doc = await fetchDoc(work.link);
+            const doc = await fetchDocWithRetry(work.link, 4);
             doc.querySelectorAll('#chapter_index option, select#selected_id option').forEach((opt) => {
                 const v = opt.getAttribute('value');
                 if (!v) return;
@@ -4031,18 +4556,25 @@
         let html = `<div class="section-title">🍳 做饭记录</div>`;
         const lines = [];
 
-        let firstLine = `这一年，你公开发布了 <b class="hl">${r.totalWorks}</b> 个新作品，开了 <b class="hl">${r.totalChapters}</b> 个章节，写下了 <b class="hl">${r.totalWords.toLocaleString()}</b> 字`;
+        let firstLine = `这一年，你在 <b class="hl">${r.totalWorks}</b> 个作品里发布了 <b class="hl">${r.totalChapters}</b> 个新章节，写下了 <b class="hl">${r.totalWords.toLocaleString()}</b> 字`;
         if (r.avgWordsPerChapter > 0) {
             firstLine += `，平均每章 <b class="hl">${r.avgWordsPerChapter.toLocaleString()}</b> 字`;
         }
         firstLine += '。';
         lines.push(firstLine);
+        if (r.anonymousWorkCount > 0) {
+            lines.push(`其中，有 <b class="hl">${r.anonymousWorkCount}</b> 个是匿名作品。`);
+        }
 
         lines.push(`今年，你一共完结了 <b class="hl">${r.completedWorks}</b> 个作品。`);
 
+        if (r.longestWork) {
+            lines.push(`你写下最多字的作品是《<b class="hl">${r.longestWork.title}</b>》，足足 <b class="hl">${r.longestWork.words.toLocaleString()}</b> 字。`);
+        }
+
         if (r.firstWork) {
             const d = (r.firstWork.publishedDate || r.firstWork.dateText || '').replace(/-/g, '.');
-            const isFinished = r.firstWork.totalChapters > 0 && r.firstWork.chapters === r.firstWork.totalChapters;
+            const isFinished = !!r.firstWork.completedInYear;
             const tail = isFinished ? '，已经完结。' : '，还没有完结，要记得填坑哦，大家还在等你。';
             lines.push(`《<b class="hl">${r.firstWork.title}</b>》是你今年的第一篇作品，发布于 <b class="hl">${d}</b>${tail}`);
         }
@@ -4051,8 +4583,14 @@
         html += `<p class="murmur-export">${r.murmurs.complete || ''}</p>`;
 
         const lines2 = [];
-        if (r.longestWork) {
-            lines2.push(`你写下最多字的作品是《<b class="hl">${r.longestWork.title}</b>》，足足 <b class="hl">${r.longestWork.words.toLocaleString()}</b> 字。`);
+        if (r.updateDays > 0) {
+            lines2.push(`这一年，你有 <b class="hl">${r.updateDays}</b> 天发布了新章节。`);
+        }
+        if (r.longestUpdateSpan) {
+            const spanWork = r.longestUpdateSpan;
+            const start = (spanWork.firstAnnualChapterDate || '').replace(/-/g, '.');
+            const end = (spanWork.lastAnnualChapterDate || '').replace(/-/g, '.');
+            lines2.push(`更新跨度最长的是《<b class="hl">${spanWork.title}</b>》，从 <b class="hl">${start}</b> 到 <b class="hl">${end}</b>，共 <b class="hl">${spanWork.annualUpdateSpanDays}</b> 天。`);
         }
         if (r.topCP) {
             lines2.push(`你写得最多的 CP 是 <b class="hl">${r.topCP}</b>。`);
@@ -4435,7 +4973,7 @@
         };
     }
 
-    //20. 好戏开始了。开始页 抓取 报告生成
+    //20. 好戏开始了。tmd我累了。开始页 抓取 报告生成
 
     async function useCachedReport(username, cached) {
         setBody(`
@@ -4463,7 +5001,7 @@
             stats, joinYear, kudosMapByYear, commentMap
         );
 
-        const yearWorks = works.filter((w) => w.year === TARGET_YEAR);
+        const yearWorks = reportData.yearWorksForSort || [];
         const egg = await buildEasterEgg(yearWorks);
         reportData.easterEgg = egg;
         hasEasterEgg = !!egg;
@@ -4509,11 +5047,12 @@
 
         const base = `https://archiveofourown.org/users/${username}`;
 
-        let statsForYear = null;
+        let statsOverview = null;
         let joinYearForYear = null;
         try {
-            const statDoc = await fetchDoc(`${base}/statistics`);
-            statsForYear = parseStatistics(statDoc);
+            const statDoc = await fetchDoc(`${base}/stats`);
+            const parsedStats = parseStatistics(statDoc);
+            statsOverview = parsedStats.recognized ? parsedStats : null;
         } catch (e) { /* ignore */ }
         try {
             const profileDoc = await fetchDoc(`${base}/profile`);
@@ -4523,11 +5062,8 @@
         await showUsageNotice();
 
         const yearSet = new Set();
-        if (statsForYear && statsForYear.byYear) {
-            Object.keys(statsForYear.byYear).forEach((y) => {
-                const n = parseInt(y, 10);
-                if (n) yearSet.add(n);
-            });
+        if (statsOverview && Array.isArray(statsOverview.years)) {
+            statsOverview.years.forEach((year) => yearSet.add(parseInt(year, 10)));
         }
         if (joinYearForYear) {
             for (let y = joinYearForYear; y <= DEFAULT_YEAR; y++) yearSet.add(y);
@@ -4669,29 +5205,42 @@
             };
 
             yesBtn.onclick = async () => {
-                const cached = readCache(username, TARGET_YEAR);
-                const isValid = cached && (Date.now() - cached.timestamp < CACHE_TTL);
-
-                if (isValid) {
-                    const msg =
-                        `${t('cacheFound')}\n` +
-                        `${t('cacheInfo')} ${formatCacheTime(cached.timestamp)}\n\n` +
-                        `「确定」= ${t('cacheUse')}\n` +
-                        `「取消」= ${t('cacheRefetch')}`;
-                    const useCache = confirm(msg);
-                    if (useCache) {
-                        await useCachedReport(username, cached);
-                        return;
-                    } else {
+                try {
+                    const cached = readCache(username, TARGET_YEAR);
+                    if (cached) {
+                        const msg =
+                            `${t('cacheFound')}\n` +
+                            `${t('cacheInfo')} ${formatCacheTime(cached.timestamp)}\n\n` +
+                            `「确定」= ${t('cacheUse')}\n` +
+                            `「取消」= ${t('cacheRefetch')}`;
+                        const useCache = confirm(msg);
+                        if (useCache) {
+                            await useCachedReport(username, cached);
+                            return;
+                        }
                         clearCache(username, TARGET_YEAR);
                     }
-                }
 
-                await startFetchAndReport(base, username, statsForYear, joinYearForYear);
+                    await startFetchAndReport(base, username, statsOverview, joinYearForYear);
+                } catch (e) {
+                    console.error('[AO3 Report] 生成流程发生未知错误', e);
+                    setBody(`<div style="text-align:center;padding:30px;color:#900;">${t('genFailed')}</div>`, { countUp: false });
+                    setFooter(0, 0);
+                }
             };
         };
 
         renderYearPickerStep();
+    }
+
+    function runReportSafely() {
+        runReport().catch((e) => {
+            console.error('[AO3 Report] 入口流程发生未知错误', e);
+            if (document.getElementById('ao3-report-body')) {
+                setBody(`<div style="text-align:center;padding:30px;color:#900;">${t('genFailed')}</div>`, { countUp: false });
+                setFooter(0, 0);
+            }
+        });
     }
 
     async function startFetchAndReport(base, username, statsPrefetched, joinYearPrefetched) {
@@ -4741,11 +5290,18 @@
             if (animTimer) { clearInterval(animTimer); animTimer = null; }
         };
 
-        const setStatus = (line1, line2) => {
+        let lastStatusLine1 = t('preparing');
+        let lastStatusLine2 = '';
+        const displayStatus = (line1, line2) => {
             const el1 = document.getElementById('ao3-progress-line1');
             const el2 = document.getElementById('ao3-progress-line2');
             if (el1) el1.textContent = line1;
             if (el2) el2.textContent = line2 || '';
+        };
+        const setStatus = (line1, line2) => {
+            lastStatusLine1 = line1;
+            lastStatusLine2 = line2 || '';
+            displayStatus(line1, line2);
         };
 
         const renderProgress = () => {
@@ -4781,8 +5337,15 @@
             setStatus(t('readingWorks'), `works page ${page}`);
         };
         const onKudos = (i, total) => {
-            targetPct = 20 + (i / Math.max(total, 1)) * 35;
+            targetPct = 35 + (i / Math.max(total, 1)) * 20;
             setStatus(t('collectingWorks'), `works ${i}/${total}`);
+        };
+        const onChapterDates = (i, total) => {
+            targetPct = 20 + (i / Math.max(total, 1)) * 15;
+            setStatus(
+                LANG === 'zh' ? '正在读取年度章节发布日期' : 'Reading annual chapter publication dates...',
+                `chapters ${i}/${total}`
+            );
         };
         const onComments = (page) => {
             targetPct = 55 + Math.min(20, page * 2);
@@ -4794,115 +5357,323 @@
         };
 
         renderProgress();
+        NETWORK_STATUS_UI = {
+            wait: (line1, line2) => displayStatus(line1, line2),
+            restore: () => displayStatus(lastStatusLine1, lastStatusLine2),
+        };
 
+        let totalTimedOut = false;
         const totalTimer = setTimeout(() => {
+            totalTimedOut = true;
             cancelled = true;
             console.warn('[AO3 Report] 总超时');
-        }, 600000);
+        }, 1800000);
 
-        let works = [], history = [], stats = statsPrefetched, joinYear = joinYearPrefetched;
+        let works = [], history = [], joinYear = joinYearPrefetched;
+        let stats = statsPrefetched
+            && statsPrefetched.byYear
+            && statsPrefetched.byYear[String(TARGET_YEAR)]
+            ? statsPrefetched
+            : null;
+        let targetStats = null;
         const kudosMapByYear = {};
         let commentMap = {};
+        const optionalWarnings = [];
+        const addOptionalWarning = (key, error) => {
+            const label = t(key);
+            console.warn(`[AO3 Report] 可选数据读取失败: ${label}`, error);
+            if (!optionalWarnings.includes(label)) optionalWarnings.push(label);
+        };
+        let fatalError = null;
+        let currentFetchStage = '报告数据';
 
         try {
             if (!stats) {
+                currentFetchStage = 'AO3 年度统计';
                 onStats();
-                try {
-                    const statDoc = await fetchDoc(`${base}/statistics`);
-                    stats = parseStatistics(statDoc);
-                } catch (e) { console.warn('[AO3 Report] statistics 读取失败', e); }
+                const statDoc = await fetchDocWithRetry(
+                    `${base}/stats?flat_view=true&year=${encodeURIComponent(TARGET_YEAR)}`,
+                    4
+                );
+                const parsedStats = parseStatistics(statDoc, TARGET_YEAR);
+                if (!parsedStats.recognized) {
+                    const err = new Error('AO3 年度统计页结构无法识别，或目标年份已回退到 All Years');
+                    err.code = 'PAGE_STRUCTURE';
+                    throw err;
+                }
+                stats = parsedStats;
             }
+            targetStats = stats && stats.byYear ? stats.byYear[String(TARGET_YEAR)] || null : null;
+            if (!targetStats) {
+                const err = new Error('AO3 年度统计中没有可用于当前年份的数据');
+                err.code = 'PAGE_STRUCTURE';
+                throw err;
+            }
+            const targetWorkIds = new Set(
+                Array.isArray(targetStats.workIds)
+                    ? targetStats.workIds.map(String)
+                    : []
+            );
             if (!joinYear) {
                 onProfile();
                 try {
-                    const profileDoc = await fetchDoc(`${base}/profile`);
+                    const profileDoc = await fetchDocWithRetry(`${base}/profile`, 4);
                     joinYear = parseJoinYear(profileDoc);
-                } catch (e) { console.warn('[AO3 Report] profile 读取失败', e); }
+                } catch (e) {
+                    if (!cancelled) addOptionalWarning('optionalProfile', e);
+                }
             }
 
+            currentFetchStage = '普通作品列表';
             works = await fetchAllPages(`${base}/works`, parseWorks, 'works', (label, page) => {
                 onWorksList(page);
             });
-            targetPct = 20;
 
-            for (let i = 0; i < works.length; i++) {
+            // 匿名作品
+            currentFetchStage = 'Collected Works 列表';
+            const collected = await fetchAllPages(
+                `${base}/works/collected`,
+                parseWorks,
+                'works',
+                (label, page) => onWorksList(page)
+            );
+            mergeCollectedWorks(works, collected);
+
+            // 依旧匿名
+            if (targetStats.workStats) {
+                const knownIds = new Set(works.filter((w) => w.workId).map((w) => String(w.workId)));
+                let missingStatsWorks = 0;
+                Object.entries(targetStats.workStats).forEach(([workId, s]) => {
+                    if (knownIds.has(String(workId))) return;
+                    works.push({
+                        workId: String(workId),
+                        title: s.title || '未知作品',
+                        link: `https://archiveofourown.org/works/${workId}`,
+                        author: '',
+                        isAnonymous: false,
+                        year: TARGET_YEAR,
+                        dateText: '',
+                        rating: '',
+                        isMature: false,
+                        words: s.words || 0,
+                        chapters: 0,
+                        totalChapters: 0,
+                        kudos: s.kudos || 0,
+                        comments: s.comments || 0,
+                        hits: s.hits || 0,
+                        bookmarks: s.bookmarks || 0,
+                        relationships: [],
+                        fandoms: [],
+                        categories: [],
+                        additional: [],
+                        series: [],
+                        fromStatistics: true,
+                    });
+                    knownIds.add(String(workId));
+                    missingStatsWorks++;
+                });
+                if (missingStatsWorks > 0 && !cancelled) {
+                    addOptionalWarning('optionalCollected', `${missingStatsWorks} 个年度统计作品缺少列表详情`);
+                }
+            }
+            targetPct = 20;
+            const targetWorks = works.filter((w) =>
+                w.workId && targetWorkIds.has(String(w.workId))
+            );
+            currentFetchStage = '年度章节发布日期';
+            for (let i = 0; i < targetWorks.length; i++) {
                 if (cancelled) break;
-                const w = works[i];
-                if (!w.link) continue;
-                onKudos(i + 1, works.length);
-                const details = await fetchWorkDetails(w.link);
+                const w = targetWorks[i];
+                onChapterDates(i + 1, targetWorks.length);
+                const chapterDates = await fetchWorkChapterDates(w.workId);
+                const annualDates = chapterDates.filter((date) =>
+                    date.startsWith(`${TARGET_YEAR}-`)
+                );
+                if (annualDates.length === 0) {
+                    const err = new Error(`作品 ${w.workId} 的年度章节日期与 AO3 年度统计不一致`);
+                    err.code = 'PAGE_STRUCTURE';
+                    throw err;
+                }
+                const first = annualDates[0];
+                const last = annualDates[annualDates.length - 1];
+                const span = Math.round(
+                    (Date.parse(`${last}T00:00:00Z`) - Date.parse(`${first}T00:00:00Z`))
+                    / (24 * 60 * 60 * 1000)
+                ) + 1;
+                w.chapterDates = chapterDates;
+                w.annualChapterDates = annualDates;
+                w.annualChapters = annualDates.length;
+                w.firstAnnualChapterDate = first;
+                w.lastAnnualChapterDate = last;
+                w.annualUpdateDays = new Set(annualDates).size;
+                w.annualUpdateSpanDays = Math.max(1, span);
+            }
+            targetPct = 35;
+
+            let failedWorkDetails = 0;
+            currentFetchStage = '作品详情';
+            for (let i = 0; i < targetWorks.length; i++) {
+                if (cancelled) break;
+                const w = targetWorks[i];
+                if (!w.link) {
+                    failedWorkDetails++;
+                    continue;
+                }
+                onKudos(i + 1, targetWorks.length);
+                let details;
+                try {
+                    details = await fetchWorkDetails(w.link);
+                } catch (e) {
+                    failedWorkDetails++;
+                    console.warn(`[AO3 Report] 作品详情读取失败: ${w.link}`, e);
+                    await sleep(800);
+                    continue;
+                }
                 w.publishedDate = details.publishedDate;
-                const y = w.year;
-                if (y) {
+                if (details.chapters != null) w.chapters = details.chapters;
+                if (details.totalChapters != null) w.totalChapters = details.totalChapters;
+                if (details.completed) w.isCompletedNow = true;
+                const meta = details.metadata;
+                if (meta) {
+                    if (!w.rating && meta.rating) w.rating = meta.rating;
+                    if (!w.fandoms || w.fandoms.length === 0) w.fandoms = meta.fandoms;
+                    if (!w.relationships || w.relationships.length === 0) w.relationships = meta.relationships;
+                    if (!w.categories || w.categories.length === 0) w.categories = meta.categories;
+                    if (!w.additional || w.additional.length === 0) w.additional = meta.additional;
+                    if (!w.series || w.series.length === 0) w.series = meta.series;
+                    if (!w.rating && meta.rating) w.isMature = meta.isMature;
+                }
+                const kudosYears = new Set();
+                if (w.year) kudosYears.add(w.year);
+                if (w.workId && targetWorkIds.has(String(w.workId))) {
+                    kudosYears.add(TARGET_YEAR);
+                }
+                kudosYears.forEach((y) => {
                     if (!kudosMapByYear[y]) kudosMapByYear[y] = {};
                     details.kudosNames.forEach((name) => {
                         kudosMapByYear[y][name] = (kudosMapByYear[y][name] || 0) + 1;
                     });
-                }
+                });
                 await sleep(800);
+            }
+            targetWorks.forEach((w) => {
+                if (!w.chapters && w.chapterDates && w.chapterDates.length > 0) {
+                    w.chapters = w.chapterDates.length;
+                }
+                if (w.chapters > 0 && w.totalChapters > 0 && w.chapters === w.totalChapters) {
+                    w.isCompletedNow = true;
+                }
+                const lastChapterDate = w.chapterDates && w.chapterDates.length > 0
+                    ? w.chapterDates[w.chapterDates.length - 1]
+                    : '';
+                w.completedInYear = !!w.isCompletedNow
+                    && !!lastChapterDate
+                    && lastChapterDate.startsWith(`${TARGET_YEAR}-`);
+            });
+            if (failedWorkDetails > 0 && !cancelled) {
+                addOptionalWarning('optionalWorkDetails', `${failedWorkDetails} 个作品详情读取失败`);
             }
             targetPct = 55;
 
-            commentMap = await fetchInboxCommenters(base, username, onComments);
+            try {
+                commentMap = await fetchInboxCommenters(base, username, onComments);
+            } catch (e) {
+                if (!cancelled) addOptionalWarning('optionalComments', e);
+            }
             targetPct = 75;
 
+            currentFetchStage = '阅读历史';
             history = await fetchAllPages(`${base}/readings`, parseHistory, 'readings', onHistory);
             targetPct = 95;
 
         } catch (e) {
-            console.warn('[AO3 Report] 抓取中断', e);
+            fatalError = e;
+            if (!cancelled) console.warn('[AO3 Report] 核心数据抓取中断', e);
         }
         clearTimeout(totalTimer);
+        NETWORK_STATUS_UI = null;
 
         if (cancelled) {
             stopAnim();
             setBody(`<div style="text-align:center;padding:30px;color:#900;">
-                ${t('fetchingAborted')}<br>
+                ${totalTimedOut ? '抓取等待时间过长，已中止' : t('fetchingAborted')}<br>
                 <span style="font-size:13px;color:#666;">
-                    已抓 ${works.length} 个作品 ${history.length} 条历史
+                    ${totalTimedOut
+                        ? '可能是网络或代理不稳定，或 AO3 长时间限制请求。请切换稳定节点、稍后重试，慢慢来不急……可以徐徐而尝试之；本次不会写入缓存。'
+                        : `已抓 ${works.length} 个作品 ${history.length} 条历史`}
                 </span>
             </div>`, { countUp: false });
             return;
         }
 
-        targetPct = 100;
-        setStatus(t('doneGenerating'), '');
-        await sleep(600);
-        stopAnim();
+        if (fatalError) {
+            stopAnim();
+            const failure = formatFetchFailure(fatalError, currentFetchStage);
+            setBody(`<div style="text-align:center;padding:30px;color:#900;">
+                ${failure.title}<br>
+                <span style="display:block;max-width:440px;margin:12px auto 0;font-size:14px;color:#555;line-height:1.7;">
+                    ${failure.advice}
+                </span>
+            </div>`, { countUp: false });
+            setFooter(0, 0);
+            return;
+        }
 
-        setBody(`
-            <div style="text-align:center;padding:30px;">
-                <div style="color:#900;font-size:15px;margin-bottom:16px;">
-                    ${t('doneGenerating')}
+        try {
+            targetPct = 100;
+            setStatus(t('doneGenerating'), '');
+            await sleep(600);
+            stopAnim();
+
+            setBody(`
+                <div style="text-align:center;padding:30px;">
+                    <div style="color:#900;font-size:15px;margin-bottom:16px;">
+                        ${t('doneGenerating')}
+                    </div>
+                    <div style="height:10px;background:#f0e0e0;border-radius:5px;overflow:hidden;
+                                max-width:340px;margin:0 auto;">
+                        <div style="height:100%;width:100%;background:#900;"></div>
+                    </div>
                 </div>
-                <div style="height:10px;background:#f0e0e0;border-radius:5px;overflow:hidden;
-                            max-width:340px;margin:0 auto;">
-                    <div style="height:100%;width:100%;background:#900;"></div>
-                </div>
-            </div>
-        `, { countUp: false, fade: false });
-        await sleep(400);
+            `, { countUp: false, fade: false });
+            await sleep(400);
 
-        writeCache(username, TARGET_YEAR, {
-            stats: stats,
-            joinYear: joinYear,
-            works: works,
-            history: history,
-            kudosMapByYear: kudosMapByYear,
-            commentMap: commentMap,
-        });
+            reportData = buildReport(username, works, history, 0, stats, joinYear, kudosMapByYear, commentMap);
 
-        reportData = buildReport(username, works, history, 0, stats, joinYear, kudosMapByYear, commentMap);
+            const yearWorks = reportData.yearWorksForSort || [];
+            const egg = await buildEasterEgg(yearWorks);
+            reportData.easterEgg = egg;
+            hasEasterEgg = !!egg;
 
-        const yearWorks = works.filter((w) => w.year === TARGET_YEAR);
-        const egg = await buildEasterEgg(yearWorks);
-        reportData.easterEgg = egg;
-        hasEasterEgg = !!egg;
+            PAGE_RENDERERS = buildPageRenderers();
 
-        PAGE_RENDERERS = buildPageRenderers();
+            currentPage = 0;
+            await renderPage();
 
-        currentPage = 0;
-        await renderPage();
+            if (optionalWarnings.length === 0) {
+                writeCache(username, TARGET_YEAR, {
+                    stats: stats,
+                    joinYear: joinYear,
+                    works: works,
+                    history: history,
+                    kudosMapByYear: kudosMapByYear,
+                    commentMap: commentMap,
+                });
+            } else {
+                alert(
+                    `${t('incompleteTitle')}\n` +
+                    optionalWarnings.map((label) => `· ${label}`).join('\n') +
+                    `\n\n${t('incompleteCacheSkipped')}`
+                );
+            }
+        } catch (e) {
+            stopAnim();
+            console.error('[AO3 Report] 报告生成失败', e);
+            reportData = null;
+            PAGE_RENDERERS = [];
+            setBody(`<div style="text-align:center;padding:30px;color:#900;">${t('genFailed')}</div>`, { countUp: false });
+            setFooter(0, 0);
+        }
     }
     function showUsageNotice() {
         return new Promise((resolve) => {
@@ -5064,7 +5835,7 @@
             border-radius:4px;
             display:inline-block;
         `;
-        a.onclick = runReport;
+        a.onclick = runReportSafely;
         li.appendChild(a);
 
         if (skinsLi && skinsLi.parentNode === menuUl) {
@@ -5093,7 +5864,7 @@
             font-weight: bold !important; box-shadow: 0 3px 14px rgba(0,0,0,.5) !important;
             font-family: Georgia, serif !important; border: 1px solid #600 !important;
         `;
-        btn.onclick = runReport;
+        btn.onclick = runReportSafely;
         (document.body || document.documentElement).appendChild(btn);
     }
 
