@@ -1840,7 +1840,7 @@
             murmurs.cooking = pickOne(MURMURS.noWorks);
             murmurs.complete = pickOne(MURMURS.noWorks);
         } else {
-            murmurs.cooking = matureRatio > 0.7 ? pickOne(MURMURS.carHigh)
+            murmurs.cooking = matureRatio > 0.6 ? pickOne(MURMURS.carHigh)
                 : matureRatio > 0.3 ? pickOne(MURMURS.carMid)
                 : matureCount > 0.1 ? pickOne(MURMURS.carLow)
                 : pickOne(MURMURS.carZero);
