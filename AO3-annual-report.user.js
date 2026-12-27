@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AO3 Annual Report
 // @namespace    https://archiveofourown.org/
-// @version      1.1.1
+// @version      1.1.2
 // @description  AO3 年度报告 选择年份 分页展示 云图 导出图片 缓存
 // @author       youareskyblue / weibo@用點心妳說不是用來吃的点心 /rednote@人有奇情六瑜
 // @homepageURL  https://github.com/youareskyblue/ao3-report
@@ -795,7 +795,20 @@
             const currentText = currentEl ? (currentEl.textContent || '').trim() : '';
             const currentYear = /^\d{4}$/.test(currentText) ? currentText : 'all';
             if (requestedYear && currentYear !== String(requestedYear)) {
-                
+                // AO3 会在目标年份没有年度统计数据时回退到 All Years。
+                // 此时目标年份是合法的空写作数据，但不能采用 All Years 的合计。
+                if (currentYear === 'all'
+                    && years.length > 0
+                    && !years.includes(String(requestedYear))) {
+                    result.recognized = true;
+                    result.byYear[String(requestedYear)] = {
+                        Works: 0, Words: 0, Kudos: 0, 'Comment Threads': 0,
+                        Bookmarks: 0, Subscriptions: 0, Hits: 0,
+                        workIds: [], workStats: {},
+                    };
+                    result.selectedYear = 'all';
+                    return result;
+                }
                 return result;
             }
 
