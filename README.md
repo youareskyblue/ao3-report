@@ -39,7 +39,7 @@
 4. 打开 [AO3](https://archiveofourown.org/) 并**登录账号**，页面右上角会出现 **📊 Annual Report** 按钮
 
    **Windows示意图：**
-<img width="2000" height="18342" alt="Windows系统" src="https://github.com/user-attachments/assets/a2302fc6-a27a-404b-9ec6-0fca48b4e90a" />
+<img width="4000" height="36684" alt="Windows系统" src="https://github.com/user-attachments/assets/a2302fc6-a27a-404b-9ec6-0fca48b4e90a" />
 
 ###  iPhone / iPad / MacBook（Safari）
 
@@ -51,7 +51,7 @@
 > 💡 也可以使用 Tampermonkey（3刀或15r），但Userscripts 免费且兼容性更好。
 
   **iOS示意图：**
-<img width="2000" height="24249" alt="iOS系统" src="https://github.com/user-attachments/assets/2bf38928-6f17-4680-9443-183b7da6ce91" />
+<img width="4000" height="49498" alt="iOS系统" src="https://github.com/user-attachments/assets/2bf38928-6f17-4680-9443-183b7da6ce91" />
 
 ###  安卓
 
