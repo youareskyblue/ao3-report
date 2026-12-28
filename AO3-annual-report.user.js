@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AO3 Annual Report
 // @namespace    https://archiveofourown.org/
-// @version      1.1.2
+// @version      1.2.0
 // @description  AO3 年度报告 选择年份 分页展示 云图 导出图片 缓存
 // @author       youareskyblue / weibo@用點心妳說不是用來吃的点心 /rednote@人有奇情六瑜
 // @homepageURL  https://github.com/youareskyblue/ao3-report
@@ -26,6 +26,8 @@
     let TARGET_YEAR = DEFAULT_YEAR;
 
     const MY_ID = '@用點心妳說不是用來吃的点心';
+    const SCRIPT_VERSION = '1.2.0';
+    const MAX_LIST_PAGES = 2000;
 
     let cancelled = false;
     let currentPage = 0;
@@ -36,11 +38,14 @@
     let hasEasterEgg = false;
     let CLOUD_MODE = 'all';
     let TOP_SORT = 'hits';
-    let LANG = 'en';
+    let FANDOM_SORT = 'count';
+    let CP_SORT = 'count';
+    let LANG = 'zh';
     const REQUEST_BASE_DELAY = 1500;
     let REQUEST_DELAY = REQUEST_BASE_DELAY;
     let REQUEST_NEXT_ALLOWED = 0;
     let NETWORK_STATUS_UI = null;
+    const COOLDOWN_KEY = 'ao3-report-cooldown-until';
 
     const I18N = {
         zh: {
@@ -110,6 +115,9 @@
             ],
             noticeOtherList: [
                 '· 抓取大约需要 1~5 分钟，取决于你的作品数和网络状态。',
+                '· 抓取时会<b>自动保存临时进度（7 天内可继续）</b>；不小心关掉页面后，下次可以接着上次的进度继续读取。',
+                '· 重新抓取时<b>不会提前删除旧报告</b>；只有新数据完整成功后才会替换旧缓存，失败时仍可继续查看上次的完整报告。',
+                '· 触发 AO3 请求限制后，等待时间会被保存；短时间内重新打开也会先等冷却结束，避免反复触发 429。',
                 '· 抓取完成后会<b>自动保存缓存（3 天有效）</b>，下次选同一年份时可以直接使用缓存，立刻出报告。',
                 '· 使用缓存时会跳过 works / history / 评论等数据的重新抓取，但<b>彩蛋每次都会重新随机生成，仍需联网</b>。',
                 '· 本报告<b>仅供参考和娱乐</b>，请勿作为严谨数据使用。',
@@ -118,7 +126,7 @@
             cacheInfo: '抓取于',
             cacheUse: '使用缓存',
             cacheRefetch: '重新抓取',
-            cacheRefetchConfirm: '确定要清除缓存并重新抓取吗？',
+            cacheRefetchConfirm: '确定要重新抓取吗？新数据完整成功前，上次的报告和缓存仍会保留。',
             eggChange: '换一段',
             eggChangeLoading: '正在抽取新的一段…',
             eggChangeFail: '抽取失败，请稍后重试',
@@ -198,6 +206,9 @@
             ],
             noticeOtherList: [
                 '· Fetching takes about 1–5 minutes depending on your work count and network.',
+                '· Temporary progress is <b>saved automatically and can be resumed within 7 days</b>, so accidentally closing the page does not lose the whole scan.',
+                '· Refetching does <b>not delete the previous report in advance</b>. The old cache is replaced only after a complete successful scan; if the update fails, the last report remains available.',
+                '· AO3 rate-limit cooldowns are saved, so reopening the page shortly afterward still waits for the cooldown instead of triggering repeated 429 responses.',
                 '· A cache is saved after each fetch (<b>valid for 3 days</b>). Next time you select the same year, you can reuse it and get the report instantly.',
                 '· Using cache skips re-fetching works / history / comments, but <b>the Easter Egg is regenerated every time and still needs network</b>.',
                 '· This report is <b>for reference and entertainment only</b>. Please do not treat it as rigorous data.',
@@ -206,7 +217,7 @@
             cacheInfo: 'Fetched at',
             cacheUse: 'Use cache',
             cacheRefetch: 'Refetch',
-            cacheRefetchConfirm: 'Clear cache and refetch?',
+            cacheRefetchConfirm: 'Refetch? The previous report and cache remain available until the new scan completes successfully.',
             eggChange: 'Another passage',
             eggChangeLoading: 'Picking another passage...',
             eggChangeFail: 'Failed. Please retry.',
@@ -223,6 +234,15 @@
 
     const t = (k) => (I18N[LANG] && I18N[LANG][k]) || I18N.zh[k] || k;
 
+    function escapeHtml(value) {
+        return String(value == null ? '' : value)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
     function applyLangToggle() {
         const btn = document.getElementById('ao3-report-lang');
         if (btn) btn.textContent = LANG === 'zh' ? 'EN' : '中';
@@ -234,6 +254,9 @@
 
     const CACHE_VERSION = 5;
     const CACHE_TTL = 3 * 24 * 60 * 60 * 1000;
+    const PROGRESS_DB = 'ao3-report-progress-v1';
+    const PROGRESS_STORE = 'sessions';
+    const PROGRESS_TTL = 7 * 24 * 60 * 60 * 1000;
 
     function cacheKey(username, year) {
         return `ao3-report-cache-v${CACHE_VERSION}:${username}:${year}`;
@@ -263,6 +286,20 @@
         }
     }
 
+    function readFallbackCache(username, year) {
+        try {
+            const raw = localStorage.getItem(cacheKey(username, year));
+            if (!raw) return null;
+            const data = JSON.parse(raw);
+            if (!data || data.version !== CACHE_VERSION || data.username !== username
+                || data.targetYear !== year || !Number.isFinite(Number(data.timestamp))
+                || !Array.isArray(data.works) || !Array.isArray(data.history)) return null;
+            return data;
+        } catch (e) {
+            return null;
+        }
+    }
+
     function writeCache(username, year, payload) {
         try {
             const data = Object.assign({}, payload, {
@@ -283,6 +320,83 @@
         try {
             localStorage.removeItem(cacheKey(username, year));
         } catch (e) { /* ignore */ }
+    }
+
+    function progressKey(username, year) {
+        return `${username}:${year}`;
+    }
+
+    function openProgressDb() {
+        return new Promise((resolve, reject) => {
+            if (!window.indexedDB) {
+                reject(new Error('IndexedDB unavailable'));
+                return;
+            }
+            const request = window.indexedDB.open(PROGRESS_DB, 1);
+            request.onupgradeneeded = () => {
+                if (!request.result.objectStoreNames.contains(PROGRESS_STORE)) {
+                    request.result.createObjectStore(PROGRESS_STORE);
+                }
+            };
+            request.onsuccess = () => resolve(request.result);
+            request.onerror = () => reject(request.error || new Error('IndexedDB open failed'));
+        });
+    }
+
+    async function readScanProgress(username, year) {
+        let db;
+        try {
+            db = await openProgressDb();
+            const saved = await new Promise((resolve, reject) => {
+                const tx = db.transaction(PROGRESS_STORE, 'readonly');
+                const request = tx.objectStore(PROGRESS_STORE).get(progressKey(username, year));
+                request.onsuccess = () => resolve(request.result || null);
+                request.onerror = () => reject(request.error);
+            });
+            if (!saved || saved.version !== CACHE_VERSION || saved.username !== username
+                || saved.year !== year || !saved.data) return null;
+            return Object.assign(saved, {
+                expired: Date.now() - Number(saved.updatedAt || 0) > PROGRESS_TTL,
+            });
+        } catch (e) {
+            return null;
+        } finally {
+            if (db) db.close();
+        }
+    }
+
+    async function writeScanProgress(progress) {
+        let db;
+        try {
+            db = await openProgressDb();
+            progress.updatedAt = Date.now();
+            await new Promise((resolve, reject) => {
+                const tx = db.transaction(PROGRESS_STORE, 'readwrite');
+                tx.objectStore(PROGRESS_STORE).put(progress, progressKey(progress.username, progress.year));
+                tx.oncomplete = () => resolve();
+                tx.onerror = () => reject(tx.error);
+                tx.onabort = () => reject(tx.error || new Error('IndexedDB write aborted'));
+            });
+        } catch (e) {
+            console.warn('[AO3 Report] 临时进度保存失败', e);
+        } finally {
+            if (db) db.close();
+        }
+    }
+
+    async function clearScanProgress(username, year) {
+        let db;
+        try {
+            db = await openProgressDb();
+            await new Promise((resolve, reject) => {
+                const tx = db.transaction(PROGRESS_STORE, 'readwrite');
+                tx.objectStore(PROGRESS_STORE).delete(progressKey(username, year));
+                tx.oncomplete = () => resolve();
+                tx.onerror = () => reject(tx.error);
+            });
+        } catch (e) { /* ignore */ } finally {
+            if (db) db.close();
+        }
     }
 
     function formatCacheTime(ts) {
@@ -390,9 +504,43 @@
         return Number.isFinite(date) ? Math.max(0, date - Date.now()) : null;
     }
 
+    function persistedCooldownUntil() {
+        try {
+            const until = Number(localStorage.getItem(COOLDOWN_KEY));
+            if (Number.isFinite(until) && until > Date.now()) return until;
+            if (until) localStorage.removeItem(COOLDOWN_KEY);
+        } catch (e) { /* storage unavailable */ }
+        return 0;
+    }
+
+    function persistCooldown(until) {
+        try {
+            localStorage.setItem(COOLDOWN_KEY, String(until));
+        } catch (e) { /* in-memory timing still applies */ }
+    }
+
     async function waitForRequestSlot() {
-        const wait = REQUEST_NEXT_ALLOWED - Date.now();
-        if (wait > 0) await sleep(wait);
+        let showingCooldown = false;
+        for (;;) {
+            const cooldown = persistedCooldownUntil();
+            if (cooldown > Date.now()) {
+                showingCooldown = true;
+                if (NETWORK_STATUS_UI && NETWORK_STATUS_UI.wait) {
+                    NETWORK_STATUS_UI.wait(
+                        `AO3 还在限制请求，再歇 ${Math.ceil((cooldown - Date.now()) / 1000)} 秒就能继续`,
+                        '页面先别关，可以徐徐而等之；如果一直不行，可以稍后再来或换个稳定节点。'
+                    );
+                }
+                await sleep(Math.min(cooldown - Date.now(), 1000));
+                continue;
+            }
+            const wait = REQUEST_NEXT_ALLOWED - Date.now();
+            if (wait > 0) await sleep(wait);
+            break;
+        }
+        if (showingCooldown && NETWORK_STATUS_UI && NETWORK_STATUS_UI.restore) {
+            NETWORK_STATUS_UI.restore();
+        }
     }
 
     function networkWaitMessage(error, delayMs, attempt, attempts) {
@@ -412,7 +560,7 @@
         if (Number(error && error.status) >= 500) {
             return {
                 line1: `AO3 服务器暂时异常，已等待 ${seconds} 秒后重试（第 ${attempt}/${attempts} 次）`,
-                line2: '这不是你的报告数据问题，请继续等待或稍后重新生成。',
+                line2: '这不是你的报告数据问题，请继续等待或稍后重新生成。（大概率是AO3请求限制了，等会再给AO3一次机会吧……）',
             };
         }
         return {
@@ -427,7 +575,7 @@
         if (status === 429) {
             return {
                 title: `读取${where}时，AO3 长时间限制了请求`,
-                advice: '请保持页面打开并等待一段时间后再重试；如果频繁出现，请减少同时运行的 AO3 脚本，或切换到更稳定的网络／代理节点。',
+                advice: '请保持页面打开并等待一段时间后还不行再重试；如果频繁出现，请减少同时运行的 AO3 脚本，或切换到更稳定的网络／代理节点。',
             };
         }
         if (error && error.code === 'TIMEOUT') {
@@ -439,7 +587,7 @@
         if (status >= 500) {
             return {
                 title: `AO3 服务器暂时异常，无法读取${where}`,
-                advice: '这不是你的报告数据问题，请稍后重试。',
+                advice: '这不是你的报告数据问题，请稍后重试（大概率是AO3请求限制了，等会再给AO3一次机会吧……）',
             };
         }
         if (status === 403 || (error && error.code === 'AUTH_OR_CHALLENGE')) {
@@ -451,7 +599,7 @@
         if (error && error.code === 'PAGE_STRUCTURE') {
             return {
                 title: `无法识别${where}页面结构`,
-                advice: 'AO3 页面结构可能已经变化，或返回的不是预期页面。请刷新网页后重试；如果持续出现，需要更新脚本的页面解析规则。',
+                advice: '返回的不是预期页面。请刷新网页后重试；或者稍后重试/换节点梯子重试。如果持续出现，则可能是AO3 页面结构可能已经变化，可以联系作者更新脚本的页面解析规则。',
             };
         }
         return {
@@ -483,6 +631,7 @@
             }
             const finalUrl = res.url || url;
             const doc = new DOMParser().parseFromString(await res.text(), 'text/html');
+            doc.__responseUrl = finalUrl;
             if (isLoginOrChallengeDocument(doc, finalUrl)) {
                 const err = new Error(`AO3 login or anti-bot page returned for ${url}`);
                 err.code = 'AUTH_OR_CHALLENGE';
@@ -539,6 +688,12 @@
                 return doc;
             } catch (e) {
                 lastError = e;
+                if (Number(e.status) === 429 && attempt >= attempts) {
+                    const finalDelay = e.retryAfterMs != null
+                        ? Math.max(1000, e.retryAfterMs)
+                        : 60000;
+                    persistCooldown(Date.now() + finalDelay);
+                }
                 if (!isRetryableFetchError(e) || attempt >= attempts) break;
                 let delay;
                 if (Number(e.status) === 429) {
@@ -549,7 +704,9 @@
                 } else {
                     delay = Math.min(15000, 2000 * Math.pow(2, attempt - 1));
                 }
-                REQUEST_NEXT_ALLOWED = Math.max(REQUEST_NEXT_ALLOWED, Date.now() + delay);
+                const cooldownUntil = Date.now() + delay;
+                REQUEST_NEXT_ALLOWED = Math.max(REQUEST_NEXT_ALLOWED, cooldownUntil);
+                if (Number(e.status) === 429) persistCooldown(cooldownUntil);
                 const message = networkWaitMessage(e, delay, attempt, attempts);
                 displayedWait = true;
                 if (NETWORK_STATUS_UI && NETWORK_STATUS_UI.wait) {
@@ -741,7 +898,7 @@
                 });
             } catch (err) {
                 console.warn('[AO3 Report] 解析历史失败', err);
-                throw new Error('readings 列表中包含无法解析的历史条目');
+                throw new Error('readings 列表中包含无法解析的历史条目（可能是有销号用户）');
             }
         });
         return out;
@@ -795,8 +952,7 @@
             const currentText = currentEl ? (currentEl.textContent || '').trim() : '';
             const currentYear = /^\d{4}$/.test(currentText) ? currentText : 'all';
             if (requestedYear && currentYear !== String(requestedYear)) {
-                // AO3 会在目标年份没有年度统计数据时回退到 All Years。
-                // 此时目标年份是合法的空写作数据，但不能采用 All Years 的合计。
+
                 if (currentYear === 'all'
                     && years.length > 0
                     && !years.includes(String(requestedYear))) {
@@ -1126,6 +1282,28 @@
         return false;
     }
 
+    function isHistoryDisabledPage(doc, username) {
+        if (doc.querySelector('#main .error, .flash.error')) return false;
+        let pathname = '';
+        try {
+            pathname = new URL(doc.__responseUrl || '', 'https://archiveofourown.org')
+                .pathname.replace(/\/+$/, '');
+        } catch (e) { /* ignore */ }
+        const preferences = `/users/${encodeURIComponent(username)}/preferences`;
+        const onPreferences = pathname === preferences;
+        const checkbox = doc.querySelector(
+            '#main input#preference_history_enabled[type="checkbox"], #main input[name="preference[history_enabled]"][type="checkbox"]'
+        );
+        const heading = (doc.querySelector('#main h2.heading')?.textContent || '').trim();
+        const notice = (
+            doc.querySelector('.flash.notice, #main .notice, .flash.error')?.textContent || ''
+        ).trim();
+        if (checkbox && onPreferences) return !checkbox.checked;
+        return !!checkbox && !checkbox.checked
+            && (onPreferences || /preferences/i.test(heading))
+            && /history[^.]{0,40}(?:disabled|turned off|关闭|未开启)/i.test(notice);
+    }
+
     async function fetchInboxCommenters(base, username, onProgress) {
         const commentMap = {};
 
@@ -1135,7 +1313,7 @@
         let page = 1;
         let currentUrl = `${base}/inbox?page=1`;
         const visitedUrls = new Set([currentUrl]);
-        while (page <= 100) {
+        while (page <= 200) {
             if (cancelled) break;
             onProgress && onProgress(page, Object.keys(commentMap).length);
             let doc;
@@ -1188,43 +1366,68 @@
 
             if (hitOldComment) break;
             if (!nextUrl) break;
-            if (page >= 100) throw new Error('评论收件箱超过 100 页，已中止以避免返回不完整数据');
+            if (page >= 200) throw new Error('评论收件箱超过 200 页，已中止以避免返回不完整数据');
             if (visitedUrls.has(nextUrl)) throw new Error('评论收件箱分页链接发生循环，已中止以避免重复抓取');
             visitedUrls.add(nextUrl);
             currentUrl = nextUrl;
             page++;
-            await sleep(800);
+            await sleep(1000);
         }
         return commentMap;
     }
 
     // 8.分页抓取
 
-    async function fetchAllPages(baseUrl, parser, label, onProgress) {
+    async function fetchAllPages(baseUrl, parser, label, onProgress, checkpoint, precheck) {
         const all = [];
         let page = 1;
         let currentUrl = `${baseUrl}${baseUrl.includes('?') ? '&' : '?'}page=1`;
         const visitedUrls = new Set([currentUrl]);
+        let savedPages = checkpoint && checkpoint.pages ? checkpoint.pages : null;
+        let useSavedPages = !!(savedPages && savedPages[1]);
 
-        while (page <= 200) {
+        while (page <= MAX_LIST_PAGES) {
             if (cancelled) throw new Error('cancelled');
             onProgress && onProgress(label, page, all.length);
 
-            let doc;
-            try {
-                doc = await fetchDocWithRetry(currentUrl, 4);
-            } catch (e) {
-                const err = new Error(`${label} 第 ${page} 页读取失败`);
-                err.cause = e;
-                err.page = page;
-                err.status = e && e.status;
-                err.code = e && e.code;
-                err.retryAfterMs = e && e.retryAfterMs;
-                throw err;
+            let items;
+            let nextUrl;
+            let fetched = false;
+            let doc = null;
+            const reusable = useSavedPages && page > 1 && savedPages[page]
+                && savedPages[page].nextUrl != null
+                ? savedPages[page]
+                : null;
+            if (reusable) {
+                items = reusable.items;
+                nextUrl = reusable.nextUrl;
+            } else {
+                try {
+                    doc = await fetchDocWithRetry(currentUrl, 4);
+                } catch (e) {
+                    const err = new Error(`${label} 第 ${page} 页读取失败`);
+                    err.cause = e;
+                    err.page = page;
+                    err.status = e && e.status;
+                    err.code = e && e.code;
+                    err.retryAfterMs = e && e.retryAfterMs;
+                    throw err;
+                }
+                fetched = true;
+                if (page === 1 && precheck) {
+                    const checked = precheck(doc);
+                    if (checked) return checked;
+                }
+                items = parser(doc);
+                nextUrl = getNextPageUrl(doc, currentUrl, page);
+                if (page === 1 && useSavedPages && savedPages[1]) {
+                    if (JSON.stringify(items) !== JSON.stringify(savedPages[1].items)) {
+                        useSavedPages = false;
+                        savedPages = null;
+                        if (checkpoint && checkpoint.clear) await checkpoint.clear();
+                    }
+                }
             }
-
-            const items = parser(doc);
-            const nextUrl = getNextPageUrl(doc, currentUrl, page);
             if (items.length === 0) {
                 if (page > 1 || nextUrl || !isConfirmedEmptyListingPage(doc, label)) {
                     const err = new Error(`${label} 第 ${page} 页结构无法识别，未将该页视为空数据`);
@@ -1235,14 +1438,19 @@
                 return all;
             }
             all.push(...items);
+            if (fetched && checkpoint && checkpoint.save) {
+                await checkpoint.save(page, { items, nextUrl });
+            }
 
             if (!nextUrl) return all;
-            if (page >= 200) throw new Error(`${label} 超过 200 页，已中止以避免返回不完整数据`);
+            if (page >= MAX_LIST_PAGES) {
+                throw new Error(`${label} 超过 ${MAX_LIST_PAGES} 页，已中止以避免返回不完整数据`);
+            }
             if (visitedUrls.has(nextUrl)) throw new Error(`${label} 分页链接发生循环，已中止以避免重复抓取`);
             visitedUrls.add(nextUrl);
             currentUrl = nextUrl;
             page++;
-            await sleep(800);
+            await sleep(1000);
         }
         return all;
     }
@@ -1687,6 +1895,79 @@
             readWords: cpReadWords[cpTop] || 0,
         } : null;
 
+        const cpDetails = {};
+        const ensureCP = (name) => {
+            if (!cpDetails[name]) {
+                cpDetails[name] = {
+                    name: name,
+                    writeMap: {},
+                    readMap: {},
+                    writeWorks: [],
+                    readWorks: [],
+                };
+            }
+            return cpDetails[name];
+        };
+        yearWorks.forEach((w) => {
+            const key = w.workId ? `work:${w.workId}` : (w.link || `write:${w.title}`);
+            new Set(w.relationships || []).forEach((rel) => {
+                const detail = ensureCP(rel);
+                if (!detail.writeMap[key]) {
+                    detail.writeMap[key] = {
+                        id: key,
+                        title: w.title || '未知作品',
+                        link: w.link || '',
+                        words: w.words || 0,
+                        isAnonymous: !!w.isAnonymous,
+                    };
+                }
+            });
+        });
+        yearHistory.forEach((h) => {
+            const idMatch = (h.link || '').match(/\/works\/(\d+)/);
+            const key = idMatch ? `work:${idMatch[1]}` : `read:${h.title}:${h.author || ''}`;
+            new Set(h.relationships || []).forEach((rel) => {
+                const detail = ensureCP(rel);
+                if (!detail.readMap[key]) {
+                    detail.readMap[key] = {
+                        id: key,
+                        title: h.title || '未知作品',
+                        link: h.link || '',
+                        author: h.author || '',
+                        words: h.words || 0,
+                        visited: h.visited || 1,
+                    };
+                }
+            });
+        });
+        const topCPEntries = Object.values(cpDetails).map((detail) => {
+            detail.writeWorks = Object.values(detail.writeMap)
+                .sort((a, b) => b.words - a.words || a.title.localeCompare(b.title));
+            detail.readWorks = Object.values(detail.readMap)
+                .sort((a, b) => b.words - a.words || a.title.localeCompare(b.title));
+
+            const uniqueWords = new Map();
+            Object.entries(detail.writeMap).forEach(([key, work]) => {
+                uniqueWords.set(key, work.words || 0);
+            });
+            Object.entries(detail.readMap).forEach(([key, work]) => {
+                if (!uniqueWords.has(key)) uniqueWords.set(key, work.words || 0);
+            });
+            return {
+                cp: detail.name,
+                count: uniqueWords.size,
+                words: Array.from(uniqueWords.values()).reduce((sum, n) => sum + n, 0),
+                writeCount: detail.writeWorks.length,
+                readCount: detail.readWorks.length,
+            };
+        });
+        const topCPsByCount = topCPEntries.slice()
+            .sort((a, b) => b.count - a.count || b.words - a.words || a.cp.localeCompare(b.cp))
+            .slice(0, 10);
+        const topCPsByWords = topCPEntries.slice()
+            .sort((a, b) => b.words - a.words || b.count - a.count || a.cp.localeCompare(b.cp))
+            .slice(0, 10);
+
         const cloudMap = {};
         const addCloud = (label, weight, type) => {
             if (!label) return;
@@ -1776,15 +2057,41 @@
             if (!authorWorksMap[h.author]) authorWorksMap[h.author] = [];
             authorWorksMap[h.author].push(h);
         });
-        const readFandomCount = {};
+        const readFandomStats = {};
         yearHistory.forEach((h) => {
-            h.fandoms.forEach((f) => {
-                readFandomCount[f] = (readFandomCount[f] || 0) + 1;
+            const idMatch = (h.link || '').match(/\/works\/(\d+)/);
+            const key = idMatch ? `work:${idMatch[1]}` : `read:${h.title}:${h.author || ''}`;
+            new Set(h.fandoms || []).forEach((f) => {
+                if (!readFandomStats[f]) {
+                    readFandomStats[f] = { name: f, works: {} };
+                }
+                if (!readFandomStats[f].works[key]) {
+                    readFandomStats[f].works[key] = {
+                        id: key,
+                        title: h.title || '未知作品',
+                        link: h.link || '',
+                        author: h.author || '',
+                        words: h.words || 0,
+                        visited: h.visited || 1,
+                    };
+                }
             });
         });
-        const topReadFandoms = Object.entries(readFandomCount)
-            .map(([name, count]) => ({ name, count }))
-            .sort((a, b) => b.count - a.count)
+        const readFandomEntries = Object.values(readFandomStats).map((item) => {
+            const works = Object.values(item.works)
+                .sort((a, b) => b.words - a.words || a.title.localeCompare(b.title));
+            return {
+                name: item.name,
+                count: works.length,
+                words: works.reduce((sum, work) => sum + work.words, 0),
+                works: works,
+            };
+        });
+        const topReadFandoms = readFandomEntries.slice()
+            .sort((a, b) => b.count - a.count || b.words - a.words || a.name.localeCompare(b.name))
+            .slice(0, 5);
+        const topReadFandomsByWords = readFandomEntries.slice()
+            .sort((a, b) => b.words - a.words || b.count - a.count || a.name.localeCompare(b.name))
             .slice(0, 5);
         const topAuthorEntry = Object.entries(authorVisits).sort((a, b) => b[1] - a[1])[0] || null;
         let topAuthor = null;
@@ -1938,9 +2245,10 @@
             topHits, topRatio, totalRatio,
             yearWorksForSort: yearWorks,
             topCP, topCPCount, topCPWords, topCPWorks,
+            topCPsByCount, topCPsByWords, cpDetails,
             topRelation, topCategory, topFandom,
             cloudData, genderList, genderTotal, ratingList, ratingTotal,
-            readWorks, readWords, topRead, topAuthor, topReadFandoms,
+            readWorks, readWords, topRead, topAuthor, topReadFandoms, topReadFandomsByWords,
             yesContinueCount, yesContinueMethod,
             readMinutes, pickedEvents, pickedBooks,
             bookmarkCount,
@@ -2037,6 +2345,38 @@
                 width: 0%;
                 background: #900;
                 transition: width 1.2s cubic-bezier(0.22, 1, 0.36, 1);
+            }
+            .ao3-accordion-toggle {
+                width: 100%;
+                border: 0;
+                background: transparent;
+                color: inherit;
+                font-family: inherit;
+                text-align: left;
+                cursor: pointer;
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: 10px;
+                padding: 8px 0;
+            }
+            .ao3-accordion-toggle:hover { background: #fdf7f7; }
+            .ao3-accordion-chevron {
+                flex: 0 0 auto;
+                transition: transform .22s ease;
+                color: #900;
+            }
+            .ao3-accordion-toggle[aria-expanded="true"] .ao3-accordion-chevron {
+                transform: rotate(180deg);
+            }
+            .ao3-accordion-panel {
+                max-height: 0;
+                opacity: 0;
+                overflow: hidden;
+                transition: max-height .28s ease, opacity .2s ease;
+            }
+            .ao3-accordion-panel.open {
+                opacity: 1;
             }
         `;
         document.head.appendChild(style);
@@ -2255,7 +2595,8 @@
             footer.innerHTML = `
                 <div style="width:100%;text-align:center;font-size:10px;color:#777;line-height:1.8;">
                     开发者：<a href="https://weibo.com/u/5553803506" target="_blank" rel="noopener" style="color:#900;">微博 ${MY_ID}</a>  ·  <a href="https://xhslink.cn/o/4iX3kxsCVzt" target="_blank" rel="noopener" style="color:#900;">小红书 @人有奇情六瑜</a>  ·  仅自用请勿商用<br>
-                    抓取过程中慎点刷新/退出 会清除已有进度哦 若一直卡着 也许可以更换梯子刷新重试~
+                    抓取时会自动保存临时进度，意外退出后可在 7 天内继续；旧报告只会在新数据完整成功后替换。<br>
+                    当前版本：v${SCRIPT_VERSION}
                 </div>
             `;
             return;
@@ -2503,7 +2844,7 @@
             measureLayer.appendChild(span);
         });
         document.body.appendChild(measureLayer);
-        await sleep(50);
+        await sleep(500);
 
         const measured = cloudData.map((d, i) => {
             const el = document.getElementById('measure-' + i);
@@ -2862,7 +3203,7 @@
         if (r.firstWork) {
             const d = (r.firstWork.publishedDate || r.firstWork.dateText || '').replace(/-/g, '.');
             const isFinished = !!r.firstWork.completedInYear;
-            const tail = isFinished ? '，已经完结。' : '，还没有完结，要记得填坑哦，大家还在等你。';
+            const tail = isFinished ? '，已经完结啦。' : '，还没有完结，要记得填坑哦，大家还在等你。';
             const firstLink = r.firstWork.link
                 ? `<a href="${r.firstWork.link}" target="_blank" rel="noopener"
                       style="color:#900;text-decoration:none;
@@ -3067,6 +3408,75 @@
         return html;
     }
 
+    function pageTopCP(r) {
+        let html = pageHeader('💕 年度十大 CP');
+        const list = CP_SORT === 'words' ? r.topCPsByWords : r.topCPsByCount;
+        if (!list || !list.length) {
+            html += `<p class="story-line">今年没有可以统计的 CP 关系。</p>`;
+            return html;
+        }
+        const button = (mode, label) => `
+            <button class="ao3-cp-sort" data-sort="${mode}"
+                style="padding:5px 15px;cursor:pointer;font-family:inherit;font-size:12px;
+                       border-radius:16px;border:1px solid #900;
+                       background:${CP_SORT === mode ? '#900' : '#fff'};
+                       color:${CP_SORT === mode ? '#fff' : '#900'};">${label}</button>`;
+        html += `
+            <div style="display:flex;justify-content:center;gap:8px;margin:4px 0 14px;">
+                ${button('count', '按篇数')}${button('words', '按字数')}
+            </div>`;
+
+        html += list.map((entry, i) => {
+            const detail = r.cpDetails && r.cpDetails[entry.cp];
+            const panelId = `ao3-cp-panel-${i}`;
+            const cpNameSize = entry.cp.length > 45 ? '17px' : (entry.cp.length > 28 ? '19px' : '21px');
+            const renderWorks = (works, type) => works.map((work, wi) => `
+                <div style="padding:6px 0;${wi ? 'border-top:1px solid #f0e0e0;' : ''}">
+                    <div style="font-size:14px;color:#333;line-height:1.55;overflow-wrap:anywhere;word-break:break-word;">
+                        ${work.link
+                            ? `<a href="${escapeHtml(work.link)}" target="_blank" rel="noopener"
+                                  style="color:#900;text-decoration:none;">${escapeHtml(work.title)}</a>`
+                            : escapeHtml(work.title)}
+                        ${type === 'write' && work.isAnonymous
+                            ? '<span style="font-size:10px;color:#777;border:1px solid #ccc;border-radius:3px;padding:1px 4px;margin-left:4px;">匿名作品</span>'
+                            : ''}
+                    </div>
+                    <div style="font-size:11px;color:#777;margin-top:2px;overflow-wrap:anywhere;">
+                        ${type === 'read' && work.author ? `by ${escapeHtml(work.author)} · ` : ''}${work.words.toLocaleString()} 字${type === 'read' ? ` · 看过 ${work.visited} 次` : ''}
+                    </div>
+                </div>
+            `).join('');
+            return `
+                <div style="padding:5px 0;border-bottom:1px solid #f0e0e0;">
+                    <button class="ao3-accordion-toggle" aria-expanded="false" aria-controls="${panelId}">
+                        <span style="display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 8px;
+                                     flex:1;min-width:0;overflow-wrap:anywhere;word-break:break-word;">
+                            <span style="font-size:${cpNameSize};line-height:1.35;font-weight:700;color:#900;overflow-wrap:anywhere;word-break:break-word;">${i + 1}. ${escapeHtml(entry.cp)}</span>
+                            <span style="font-size:13px;line-height:1.5;color:#222;">
+                                ${entry.count.toLocaleString()} 篇 · ${entry.words.toLocaleString()} 字
+                            </span>
+                        </span>
+                        ${CHEVRON_SVG}
+                    </button>
+                    <div id="${panelId}" class="ao3-accordion-panel">
+                        <div style="margin:7px 0 11px;padding:10px 12px;background:#fdf7f7;
+                                    border-left:3px solid #900;border-radius:0 5px 5px 0;">
+                            ${detail && detail.writeWorks.length ? `
+                                <div style="font-size:12px;color:#900;font-weight:bold;letter-spacing:1px;margin-bottom:3px;">🍳 做饭</div>
+                                ${renderWorks(detail.writeWorks, 'write')}
+                            ` : ''}
+                            ${detail && detail.readWorks.length ? `
+                                <div style="font-size:12px;color:#900;font-weight:bold;letter-spacing:1px;margin:${detail.writeWorks.length ? '10px' : '3px'} 0 3px;">🍽️ 食用</div>
+                                ${renderWorks(detail.readWorks, 'read')}
+                            ` : ''}
+                        </div>
+                    </div>
+                </div>
+            `;
+        }).join('');
+        return html;
+    }
+
     function pageCpSummary(r) {
         let html = pageHeader('💕 年度 CP ');
         if (!r.cpSummary) {
@@ -3082,7 +3492,7 @@
                 <div style="margin-top:32px;display:flex;gap:14px;justify-content:center;">
                     <div style="flex:1;max-width:200px;background:#fdf5f5;border-radius:10px;
                                 padding:20px 14px;border:1px solid #f0dcdc;">
-                        <div style="font-size:14px;color:#900;letter-spacing:2px;">✍️ 产出</div>
+                        <div style="font-size:14px;color:#900;letter-spacing:2px;">🍳 做饭</div>
                         <div style="font-size:32px;font-weight:bold;color:#900;margin-top:10px;">
                             ${fmtCount(c.writeWorks)}
                         </div>
@@ -3093,7 +3503,7 @@
                     </div>
                     <div style="flex:1;max-width:200px;background:#fdf5f5;border-radius:10px;
                                 padding:20px 14px;border:1px solid #f0dcdc;">
-                        <div style="font-size:14px;color:#900;letter-spacing:2px;">📖 阅读</div>
+                        <div style="font-size:14px;color:#900;letter-spacing:2px;">🍽️ 食用</div>
                         <div style="font-size:32px;font-weight:bold;color:#900;margin-top:10px;">
                             ${fmtCount(c.readWorks)}
                         </div>
@@ -3493,7 +3903,7 @@
                     ? `<a href="${bw.link}" target="_blank" rel="noopener"
                           style="color:#900;text-decoration:none;border-bottom:1px dashed #c88;"><b class="hl">${bw.title}</b></a>`
                     : `<b class="hl">${bw.title}</b>`;
-                html += `<p class="story-line">其中，你读得最多的是《${bwLink}》，这篇作品，反复回味了 <b class="hl">${fmtCount(bw.visited)}</b> 次。</p>`;
+                html += `<p class="story-line">其中，你读得最多的是《${bwLink}》，这篇作品，反复点开回味了 <b class="hl">${fmtCount(bw.visited)}</b> 次。</p>`;
             }
         }
 
@@ -3501,22 +3911,65 @@
     }
 
     function pageReadFandoms(r) {
-        let html = pageHeader('📚 Reading Fandom Top 5');
-        if (!r.topReadFandoms || !r.topReadFandoms.length) {
+        let html = pageHeader('📚 年度 Reading Fandoms');
+        const list = FANDOM_SORT === 'words'
+            ? r.topReadFandomsByWords
+            : r.topReadFandoms;
+        if (!list || !list.length) {
             html += `<p class="story-line">今年没有读过带 fandom 标签的作品。</p>`;
             return html;
         }
-        const max = r.topReadFandoms[0].count;
-        html += r.topReadFandoms.map((f, i) => {
-            const width = (f.count / max) * 100;
+        const button = (mode, label) => `
+            <button class="ao3-fandom-sort" data-sort="${mode}"
+                style="padding:5px 15px;cursor:pointer;font-family:inherit;font-size:12px;
+                       border-radius:16px;border:1px solid #900;
+                       background:${FANDOM_SORT === mode ? '#900' : '#fff'};
+                       color:${FANDOM_SORT === mode ? '#fff' : '#900'};">${label}</button>`;
+        html += `
+            <div style="display:flex;justify-content:center;gap:8px;margin:4px 0 14px;">
+                ${button('count', '按篇数')}${button('words', '按字数')}
+            </div>`;
+        const max = Math.max(1, list[0][FANDOM_SORT]);
+        html += list.map((f, i) => {
+            const metric = FANDOM_SORT === 'words' ? f.words : f.count;
+            const width = Math.max(2, (metric / max) * 100);
+            const panelId = `ao3-fandom-panel-${i}`;
+            const fandomNameSize = f.name.length > 45 ? '13px' : (f.name.length > 28 ? '14px' : '15px');
             return `
-                <div style="margin:16px 0;">
-                    <div style="font-size:15px;font-weight:600;color:#333;margin-bottom:6px;">
-                        ${i + 1}. ${f.name}
-                    </div>
+                <div style="margin:13px 0;">
+                    <button class="ao3-accordion-toggle" aria-expanded="false" aria-controls="${panelId}">
+                        <span style="display:block;flex:1;min-width:0;overflow-wrap:anywhere;word-break:break-word;">
+                            <span style="display:block;font-size:${fandomNameSize};line-height:1.45;font-weight:700;color:#333;overflow-wrap:anywhere;word-break:break-word;">${i + 1}. ${escapeHtml(f.name)}</span>
+                            <span style="display:block;color:#444;font-size:12px;line-height:1.5;margin-top:2px;">
+                                阅读 ${f.count.toLocaleString()} 篇 · ${f.words.toLocaleString()} 字
+                            </span>
+                        </span>
+                        ${CHEVRON_SVG}
+                    </button>
                     <div style="display:flex;align-items:center;">
                         <div class="ao3-bar-fill" data-target="${width}" style="height:14px;border-radius:3px;"></div>
-                        <span style="color:#900;font-weight:bold;font-size:14px;margin-left:8px;white-space:nowrap;">${f.count} 篇</span>
+                        <span style="color:#900;font-weight:bold;font-size:14px;margin-left:8px;white-space:nowrap;">
+                            ${FANDOM_SORT === 'words' ? `${f.words.toLocaleString()} 字` : `${f.count} 篇`}
+                        </span>
+                    </div>
+                    <div id="${panelId}" class="ao3-accordion-panel">
+                        <div style="margin:8px 0 4px;padding:10px 12px;background:#fdf7f7;
+                                    border-left:3px solid #900;border-radius:0 5px 5px 0;">
+                            <div style="font-size:12px;color:#900;font-weight:bold;letter-spacing:1px;margin-bottom:5px;">🍽️ 食用</div>
+                            ${f.works.map((w, wi) => `
+                                <div style="padding:6px 0;${wi ? 'border-top:1px solid #f0e0e0;' : ''}">
+                                    <div style="font-size:14px;color:#333;line-height:1.55;overflow-wrap:anywhere;word-break:break-word;">
+                                        ${w.link
+                                            ? `<a href="${escapeHtml(w.link)}" target="_blank" rel="noopener"
+                                                  style="color:#900;text-decoration:none;">${escapeHtml(w.title)}</a>`
+                                            : escapeHtml(w.title)}
+                                    </div>
+                                    <div style="font-size:11px;color:#777;margin-top:2px;overflow-wrap:anywhere;">
+                                        ${w.author ? `by ${escapeHtml(w.author)} · ` : ''}${w.words.toLocaleString()} 字 · 看过 ${w.visited} 次
+                                    </div>
+                                </div>
+                            `).join('')}
+                        </div>
                     </div>
                 </div>
             `;
@@ -3574,30 +4027,94 @@
             </div>`;
     }
 
+    function pageNoActivity() {
+        return `
+            <div style="text-align:center;padding:42px 16px;line-height:2;">
+                <div style="font-size:21px;color:#900;font-weight:bold;margin-bottom:18px;">
+                    ${TARGET_YEAR} 年暂时没有可统计的读写记录
+                </div>
+                <div style="font-size:15px;color:#555;max-width:430px;margin:0 auto;">
+                    可能是这一年确实没有发表或阅读，也可能阅读历史没有开启。<br>
+                    如果记得自己读过，可以去 AO3 的 Preferences 检查 Reading History。
+                </div>
+                <div style="font-size:13px;color:#888;margin-top:18px;">
+                    旧报告和旧缓存不会被覆盖。
+                </div>
+            </div>`;
+    }
+
     //16.依旧页面渲染
 
-    function buildPageRenderers() {
-        const renderers = [
-            (r) => pageWelcome(r, reportUsername, false),
-            (r) => pageCooking1(r),
-            (r) => pageCooking2(r),
-            (r) => pageHarvest(r),
-            (r) => pageTopWorks(r),
-            (r) => pageRatio(r),
-            (r) => pageReading1(r),
-            (r) => pageReading2(r),
-            (r) => pageReadFandoms(r),
-            (r) => pageReread(r),
-            (r) => pageGender(r),
-            (r) => pageCpSummary(r),
-            (r) => pageCloud(r),
-            (r) => pageNumberSummary(r),
-        ];
-        if (hasEasterEgg) {
+    function buildPageRenderers(report = reportData) {
+        const r = report || {};
+        const hasWriting = (r.totalWorks || 0) > 0
+            || (r.totalChapters || 0) > 0
+            || (r.yearWorksForSort && r.yearWorksForSort.length > 0);
+        const hasReading = (r.readWorks || 0) > 0;
+        const renderers = [(report) => pageWelcome(report, reportUsername, false)];
+
+        if (!hasWriting && !hasReading) {
+            renderers.push(() => pageNoActivity());
+            return renderers;
+        }
+        if (hasWriting) {
+            renderers.push(
+                (report) => pageCooking1(report),
+                (report) => pageCooking2(report),
+                (report) => pageHarvest(report),
+                (report) => pageTopWorks(report),
+                (report) => pageRatio(report)
+            );
+        }
+        if (hasReading) {
+            renderers.push(
+                (report) => pageReading1(report),
+                (report) => pageReading2(report),
+                (report) => pageReread(report)
+            );
+        }
+        renderers.push(
+            (report) => pageGender(report)
+        );
+        if (hasReading) {
+            renderers.push((report) => pageReadFandoms(report));
+        }
+        renderers.push(
+            (report) => pageTopCP(report),
+            (report) => pageCpSummary(report),
+            (report) => pageCloud(report),
+            (report) => pageNumberSummary(report)
+        );
+        if (hasWriting && hasEasterEgg) {
             renderers.push((r) => pageEasterEgg(r));
         }
         renderers.push((r) => pageSummary(r, reportUsername));
         return renderers;
+    }
+
+    const CHEVRON_SVG = `
+        <svg class="ao3-accordion-chevron" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M3 5.5 L8 10.5 L13 5.5" fill="none" stroke="currentColor"
+                  stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>`;
+
+    function bindReportAccordions(scope) {
+        if (!scope) return;
+        scope.querySelectorAll('.ao3-accordion-toggle').forEach((button) => {
+            button.onclick = () => {
+                const panel = document.getElementById(button.getAttribute('aria-controls'));
+                if (!panel) return;
+                const opening = button.getAttribute('aria-expanded') !== 'true';
+                button.setAttribute('aria-expanded', opening ? 'true' : 'false');
+                if (opening) {
+                    panel.classList.add('open');
+                    panel.style.maxHeight = panel.scrollHeight + 'px';
+                } else {
+                    panel.classList.remove('open');
+                    panel.style.maxHeight = '0px';
+                }
+            };
+        });
     }
 
     async function renderPage(opts) {
@@ -3622,6 +4139,24 @@
         }
         animatePie(document.getElementById('ao3-report-body'));
         bindPieInteraction(document.getElementById('ao3-report-body'));
+        bindReportAccordions(document.getElementById('ao3-report-body'));
+
+        document.querySelectorAll('.ao3-fandom-sort').forEach((btn) => {
+            btn.onclick = async () => {
+                const mode = btn.getAttribute('data-sort');
+                if (!mode || mode === FANDOM_SORT) return;
+                FANDOM_SORT = mode;
+                await renderPage();
+            };
+        });
+        document.querySelectorAll('.ao3-cp-sort').forEach((btn) => {
+            btn.onclick = async () => {
+                const mode = btn.getAttribute('data-sort');
+                if (!mode || mode === CP_SORT) return;
+                CP_SORT = mode;
+                await renderPage();
+            };
+        });
 
         const topSortBtns = document.querySelectorAll('.ao3-top-sort');
         topSortBtns.forEach((btn) => {
@@ -4012,6 +4547,7 @@
         const W = 580;
 
         let pageHtml = PAGE_RENDERERS[currentPage](r);
+        pageHtml = pageHtml.split(CHEVRON_SVG).join('');
         const cloudIdx = PAGE_RENDERERS.findIndex((fn) => fn.toString().includes('pageCloud'));
         if (currentPage === cloudIdx) {
             const cloudHtml = await renderCloud(r.cloudData, { animate: false, mode: CLOUD_MODE });
@@ -4122,7 +4658,7 @@
         });
 
         document.body.appendChild(container);
-        await sleep(200);
+        await sleep(500);
 
         await convertSvgToImage(container);
 
@@ -4314,6 +4850,28 @@
             ${cloudMurmurHtml}
         `;
 
+        const topCPExportList = CP_SORT === 'words' ? r.topCPsByWords : r.topCPsByCount;
+        const topCPExportHtml = `
+            <div class="section-title">💕 年度十大 CP</div>
+            ${topCPExportList && topCPExportList.length ? `
+                <p class="story-line note-block">（${CP_SORT === 'words' ? '按字数' : '按篇数'}排序）</p>
+                ${topCPExportList.map((entry, i) => {
+                    const cpNameSize = entry.cp.length > 45 ? '20px' : (entry.cp.length > 28 ? '22px' : '24px');
+                    return `
+                    <div style="padding:12px 0;border-bottom:1px solid #f0e0e0;">
+                        <div style="display:flex;flex-wrap:wrap;align-items:baseline;gap:3px 8px;
+                                    overflow-wrap:anywhere;word-break:break-word;">
+                            <span style="font-size:${cpNameSize};line-height:1.35;font-weight:700;color:#900;overflow-wrap:anywhere;word-break:break-word;">${i + 1}. ${escapeHtml(entry.cp)}</span>
+                            <span style="font-size:15px;line-height:1.5;color:#222;">
+                                ${entry.count.toLocaleString()} 篇 · ${entry.words.toLocaleString()} 字
+                            </span>
+                        </div>
+                    </div>
+                `;
+                }).join('')}
+            ` : '<p class="story-line">今年没有可以统计的 CP 关系。</p>'}
+        `;
+
         const cpSummaryHtml = `
             <div class="section-title">💕 年度 CP </div>
             ${r.cpSummary ? `
@@ -4324,7 +4882,7 @@
                     <div style="margin-top:32px;display:flex;gap:16px;justify-content:center;">
                         <div style="flex:1;max-width:200px;background:#fdf5f5;border-radius:10px;
                                     padding:22px 14px;border:1px solid #f0dcdc;">
-                            <div style="font-size:16px;color:#900;letter-spacing:2px;">✍️ 产出</div>
+                            <div style="font-size:16px;color:#900;letter-spacing:2px;">做饭</div>
                             <div style="font-size:36px;font-weight:bold;color:#900;margin-top:10px;">
                                 ${r.cpSummary.writeWorks}
                             </div>
@@ -4335,7 +4893,7 @@
                         </div>
                         <div style="flex:1;max-width:200px;background:#fdf5f5;border-radius:10px;
                                     padding:22px 14px;border:1px solid #f0dcdc;">
-                            <div style="font-size:16px;color:#900;letter-spacing:2px;">📖 阅读</div>
+                            <div style="font-size:16px;color:#900;letter-spacing:2px;">食用</div>
                             <div style="font-size:36px;font-weight:bold;color:#900;margin-top:10px;">
                                 ${r.cpSummary.readWorks}
                             </div>
@@ -4390,6 +4948,10 @@
             </div>
         ` : '';
 
+        const hasWriting = (r.totalWorks || 0) > 0
+            || (r.totalChapters || 0) > 0
+            || (r.yearWorksForSort && r.yearWorksForSort.length > 0);
+        const hasReading = (r.readWorks || 0) > 0;
         const sections = [
             { id: 'welcome',    label: LANG === 'zh' ? '欢迎页' : 'Welcome',              html: () => pageWelcome(r, username, true) },
             { id: 'cooking',    label: LANG === 'zh' ? '做饭记录' : 'Cooking',            html: () => pageCookingFull(r) },
@@ -4397,13 +4959,19 @@
             { id: 'topworks',   label: LANG === 'zh' ? '高光作品' : 'Top Works',          html: () => pageTopWorksExport(r) },
             { id: 'ratio',      label: LANG === 'zh' ? '赞阅指数' : 'Kudos Ratio',        html: () => pageRatioExport(r) },
             { id: 'reading',    label: LANG === 'zh' ? '食用记录' : 'Reading',            html: () => pageReadingFullExport(r) },
-            { id: 'readfandom', label: LANG === 'zh' ? 'Reading Fandom' : 'Read Fandoms', html: () => pageReadFandomsExport(r) },
             { id: 'reread',     label: LANG === 'zh' ? '反复回看' : 'Reread',             html: () => pageRereadExport(r) },
             { id: 'gender',     label: LANG === 'zh' ? '偏好分布' : 'Preferences',        html: () => pageGenderExport(r) },
+            { id: 'readfandom', label: LANG === 'zh' ? '年度 Reading Fandoms' : 'Annual Reading Fandoms', html: () => pageReadFandomsExport(r) },
+            { id: 'topcp',      label: LANG === 'zh' ? '年度十大 CP' : 'Top 10 CP',        html: () => topCPExportHtml },
             { id: 'cp',         label: LANG === 'zh' ? '年度 CP' : 'Annual CP',           html: () => cpSummaryHtml },
             { id: 'cloud',      label: LANG === 'zh' ? '年度云图' : 'Word Cloud',         html: () => cloudPageHtml },
             { id: 'numbers',    label: LANG === 'zh' ? '年度数字总结' : 'Numbers',        html: () => numberSummaryHtml },
-        ];
+        ].filter((section) => {
+            if (['cooking', 'harvest', 'topworks', 'ratio'].includes(section.id)) return hasWriting;
+            if (['reading', 'readfandom', 'reread'].includes(section.id)) return hasReading;
+            if (section.id === 'welcome') return true;
+            return hasWriting || hasReading;
+        });
         if (r.easterEgg) {
             sections.push({ id: 'egg', label: LANG === 'zh' ? '彩蛋' : 'Easter Egg',html: () => easterEggHtml });
         }
@@ -4524,7 +5092,7 @@
 
         document.body.appendChild(container);
 
-        await sleep(300);
+        await sleep(500);
 
         await convertSvgToImage(container);
 
@@ -4588,7 +5156,7 @@
         if (r.firstWork) {
             const d = (r.firstWork.publishedDate || r.firstWork.dateText || '').replace(/-/g, '.');
             const isFinished = !!r.firstWork.completedInYear;
-            const tail = isFinished ? '，已经完结。' : '，还没有完结，要记得填坑哦，大家还在等你。';
+            const tail = isFinished ? '，已经完结啦。' : '，还没有完结，要记得填坑哦，大家还在等你。';
             lines.push(`《<b class="hl">${r.firstWork.title}</b>》是你今年的第一篇作品，发布于 <b class="hl">${d}</b>${tail}`);
         }
 
@@ -4725,7 +5293,7 @@
 
     function pageReadingFullExport(r) {
         let html = `<div class="section-title">🍽️ 食用记录</div>`;
-        html += `<p class="story-line">这一年，你阅读了 <b class="hl">${r.readWorks.toLocaleString()}</b> 篇故事，浏览了 <b class="hl">${r.readWords.toLocaleString()}</b> 字。</p>`;
+        html += `<p class="story-line">这一年，你阅读了 <b class="hl">${r.readWorks.toLocaleString()}</b> 篇故事，大致浏览了 <b class="hl">${r.readWords.toLocaleString()}</b> 字。</p>`;
 
         html += `<p class="story-line" style="margin-top:22px;">你的阅读量大约相当于：</p>`;
         html += r.pickedBooks.map((b) =>
@@ -4755,29 +5323,40 @@
         if (r.topAuthor) {
             html += `<p class="story-line" style="margin-top:18px;">你最爱的产出老师是 <b class="hl">${r.topAuthor.name}</b>，你读了 TA 的 <b class="hl">${r.topAuthor.count}</b> 篇作品，共翻开了 <b class="hl">${r.topAuthor.visits}</b> 次。</p>`;
             if (r.topAuthor.bestWork) {
-                html += `<p class="story-line">其中，你读得最多的是《<b class="hl">${r.topAuthor.bestWork.title}</b>》，这篇作品，你反复回味了 <b class="hl">${r.topAuthor.bestWork.visited}</b> 次。</p>`;
+                html += `<p class="story-line">其中，你读得最多的是《<b class="hl">${r.topAuthor.bestWork.title}</b>》，这篇作品，你反复点开回味了 <b class="hl">${r.topAuthor.bestWork.visited}</b> 次。</p>`;
             }
         }
         return html;
     }
 
     function pageReadFandomsExport(r) {
-        let html = `<div class="section-title">📚 Reading Fandom Top 5</div>`;
-        if (!r.topReadFandoms || !r.topReadFandoms.length) {
+        let html = `<div class="section-title">📚 年度 Reading Fandoms</div>`;
+        const list = FANDOM_SORT === 'words'
+            ? r.topReadFandomsByWords
+            : r.topReadFandoms;
+        if (!list || !list.length) {
             html += `<p class="story-line">今年没有读过带 fandom 标签的作品。</p>`;
             return html;
         }
-        const max = r.topReadFandoms[0].count;
-        html += r.topReadFandoms.map((f, i) => {
-            const width = (f.count / max) * 100;
+        html += `<p class="story-line note-block">（${FANDOM_SORT === 'words' ? '按阅读字数' : '按阅读篇数'}排序的前五）</p>`;
+        const max = Math.max(1, list[0][FANDOM_SORT]);
+        html += list.map((f, i) => {
+            const metric = FANDOM_SORT === 'words' ? f.words : f.count;
+            const width = Math.max(2, (metric / max) * 100);
+            const fandomNameSize = f.name.length > 45 ? '16px' : '18px';
             return `
                 <div style="margin:18px 0;">
-                    <div style="font-size:18px;font-weight:600;color:#333;margin-bottom:8px;">
-                        ${i + 1}. ${f.name}
+                    <div style="margin-bottom:8px;overflow-wrap:anywhere;word-break:break-word;">
+                        <span style="display:block;font-size:${fandomNameSize};line-height:1.45;font-weight:600;color:#333;">${i + 1}. ${escapeHtml(f.name)}</span>
+                        <span style="display:block;font-size:13px;line-height:1.5;color:#555;font-weight:400;margin-top:2px;">
+                            阅读 ${f.count.toLocaleString()} 篇 · ${f.words.toLocaleString()} 字
+                        </span>
                     </div>
                     <div style="display:flex;align-items:center;">
                         <div class="ao3-bar-fill" data-target="${width}" style="height:18px;border-radius:3px;"></div>
-                        <span style="color:#900;font-weight:bold;font-size:16px;margin-left:10px;white-space:nowrap;">${f.count} 篇</span>
+                        <span style="color:#900;font-weight:bold;font-size:16px;margin-left:10px;white-space:nowrap;">
+                            ${FANDOM_SORT === 'words' ? `${f.words.toLocaleString()} 字` : `${f.count} 篇`}
+                        </span>
                     </div>
                 </div>
             `;
@@ -4886,33 +5465,45 @@
 
     function getPageLabel(i) {
         const map = {
-            0:  LANG === 'zh' ? '欢迎页' : 'Welcome',
-            1:  LANG === 'zh' ? '做饭记录' : 'Cooking',
-            2:  LANG === 'zh' ? '做饭记录 2' : 'Cooking 2',
-            3:  LANG === 'zh' ? '收获记录' : 'Harvest',
-            4:  LANG === 'zh' ? '高光作品' : 'Top Works',
-            5:  LANG === 'zh' ? '赞阅指数' : 'Kudos Ratio',
-            6:  LANG === 'zh' ? '食用记录' : 'Reading',
-            7:  LANG === 'zh' ? '食用记录 2' : 'Reading 2',
-            8:  LANG === 'zh' ? 'Reading Fandom' : 'Read Fandoms',
-            9:  LANG === 'zh' ? '反复回看' : 'Reread',
-            10: LANG === 'zh' ? '偏好分布' : 'Preferences',
-            11: LANG === 'zh' ? '年度 CP' : 'Annual CP',
-            12: LANG === 'zh' ? '年度云图' : 'Word Cloud',
-            13: LANG === 'zh' ? '年度数字总结' : 'Numbers',
+            pageWelcome: LANG === 'zh' ? '欢迎页' : 'Welcome',
+            pageCooking1: LANG === 'zh' ? '做饭记录' : 'Cooking',
+            pageCooking2: LANG === 'zh' ? '做饭记录 2' : 'Cooking 2',
+            pageHarvest: LANG === 'zh' ? '收获记录' : 'Harvest',
+            pageTopWorks: LANG === 'zh' ? '高光作品' : 'Top Works',
+            pageRatio: LANG === 'zh' ? '赞阅指数' : 'Kudos Ratio',
+            pageReading1: LANG === 'zh' ? '食用记录' : 'Reading',
+            pageReading2: LANG === 'zh' ? '食用记录 2' : 'Reading 2',
+            pageReadFandoms: LANG === 'zh' ? '年度 Reading Fandoms' : 'Annual Reading Fandoms',
+            pageReread: LANG === 'zh' ? '反复回看' : 'Reread',
+            pageGender: LANG === 'zh' ? '偏好分布' : 'Preferences',
+            pageTopCP: LANG === 'zh' ? '年度十大 CP' : 'Top 10 CP',
+            pageCpSummary: LANG === 'zh' ? '年度 CP' : 'Annual CP',
+            pageCloud: LANG === 'zh' ? '年度云图' : 'Word Cloud',
+            pageNumberSummary: LANG === 'zh' ? '年度数字总结' : 'Numbers',
+            pageEasterEgg: LANG === 'zh' ? '彩蛋' : 'Easter Egg',
+            pageSummary: LANG === 'zh' ? '总结' : 'Summary',
+            pageNoActivity: LANG === 'zh' ? '暂无记录' : 'No Activity',
         };
-        if (hasEasterEgg && i === 14) return LANG === 'zh' ? '彩蛋' : 'Easter Egg';
-        const last = PAGE_RENDERERS.length - 1;
-        if (i === last) return LANG === 'zh' ? '总结' : 'Summary';
-        return map[i] || (LANG === 'zh' ? `第 ${i + 1} 页` : `Page ${i + 1}`);
+        const source = PAGE_RENDERERS[i] ? PAGE_RENDERERS[i].toString() : '';
+        const name = (source.match(/page[A-Za-z0-9]+(?=\()/) || [])[0];
+        if (name && map[name]) return map[name];
+        if (i === PAGE_RENDERERS.length - 1) return LANG === 'zh' ? '总结' : 'Summary';
+        return LANG === 'zh' ? `第 ${i + 1} 页` : `Page ${i + 1}`;
     }
 
     function getPageShortName() {
-        const i = currentPage;
-        if (i === 14 && hasEasterEgg) return '彩蛋';
-        if (i === 14 && !hasEasterEgg) return '总结';
-        if (i === 15) return '总结';
-        return PAGE_NAME_MAP[i] || `第${i + 1}页`;
+        const shortMap = {
+            pageWelcome: '欢迎', pageCooking1: '做饭记录1', pageCooking2: '做饭记录2',
+            pageHarvest: '收获记录', pageTopWorks: '高光作品', pageRatio: '赞阅指数',
+            pageReading1: '食用记录1', pageReading2: '食用记录2',
+            pageReadFandoms: '年度ReadingFandoms', pageReread: '反复回看',
+            pageGender: '偏好分布', pageTopCP: '年度十大CP', pageCpSummary: '年度CP', pageCloud: '年度云图',
+            pageNumberSummary: '年度数字总结', pageEasterEgg: '彩蛋',
+            pageSummary: '总结', pageNoActivity: '暂无记录',
+        };
+        const source = PAGE_RENDERERS[currentPage] ? PAGE_RENDERERS[currentPage].toString() : '';
+        const name = (source.match(/page[A-Za-z0-9]+(?=\()/) || [])[0];
+        return shortMap[name] || `第${currentPage + 1}页`;
     }
 
     async function showPreview(canvas, username, pageName) {
@@ -4988,7 +5579,7 @@
 
     //20. 好戏开始了。tmd我累了。开始页 抓取 报告生成
 
-    async function useCachedReport(username, cached) {
+    async function useCachedReport(username, cached, options) {
         setBody(`
             <div style="text-align:center;padding:30px;">
                 <div style="color:#900;font-size:15px;margin-bottom:16px;">
@@ -5000,7 +5591,7 @@
                 </div>
             </div>
         `, { countUp: false, fade: false });
-        await sleep(400);
+        await sleep(1000);
 
         const stats = cached.stats || null;
         const joinYear = cached.joinYear || null;
@@ -5015,7 +5606,7 @@
         );
 
         const yearWorks = reportData.yearWorksForSort || [];
-        const egg = await buildEasterEgg(yearWorks);
+        const egg = options && options.skipNetwork ? null : await buildEasterEgg(yearWorks);
         reportData.easterEgg = egg;
         hasEasterEgg = !!egg;
 
@@ -5231,10 +5822,26 @@
                             await useCachedReport(username, cached);
                             return;
                         }
-                        clearCache(username, TARGET_YEAR);
                     }
 
-                    await startFetchAndReport(base, username, statsOverview, joinYearForYear);
+                    let resumeProgress = null;
+                    const savedProgress = await readScanProgress(username, TARGET_YEAR);
+                    if (savedProgress) {
+                        const savedLabel = savedProgress.label || '数据读取';
+                        const savedPct = Math.round(Number(savedProgress.percent) || 0);
+                        const expiredText = savedProgress.expired
+                            ? `\n\n上次进度已经超过 7 天，数据可能有点旧。`
+                            : '';
+                        const resumeMsg = `上次 ${TARGET_YEAR} 年报告抓到一半了：${savedLabel}（约 ${savedPct}%）。${expiredText}\n\n「确定」继续上次进度\n「取消」丢掉进度，从头开始`;
+                        if (confirm(resumeMsg)) {
+                            resumeProgress = savedProgress;
+                        } else {
+                            await clearScanProgress(username, TARGET_YEAR);
+                        }
+                    }
+                    await startFetchAndReport(
+                        base, username, statsOverview, joinYearForYear, resumeProgress
+                    );
                 } catch (e) {
                     console.error('[AO3 Report] 生成流程发生未知错误', e);
                     setBody(`<div style="text-align:center;padding:30px;color:#900;">${t('genFailed')}</div>`, { countUp: false });
@@ -5256,9 +5863,26 @@
         });
     }
 
-    async function startFetchAndReport(base, username, statsPrefetched, joinYearPrefetched) {
-        let currentPct = 0;
-        let targetPct = 0;
+    async function startFetchAndReport(base, username, statsPrefetched, joinYearPrefetched, resumeProgress) {
+        const scanProgress = resumeProgress || {
+            version: CACHE_VERSION,
+            username: username,
+            year: TARGET_YEAR,
+            data: {
+                stats: null,
+                works: null,
+                collected: null,
+                pages: {},
+                chapterDates: {},
+                details: {},
+                comments: null,
+                history: null,
+                historyDisabled: false,
+            },
+        };
+        if (!scanProgress.data.pages) scanProgress.data.pages = {};
+        let currentPct = Math.max(0, Math.min(90, Number(scanProgress.percent) || 0));
+        let targetPct = currentPct;
         let animTimer = null;
         const fetchStartTime = Date.now();
 
@@ -5338,38 +5962,42 @@
         };
 
         const onStats = () => {
-            targetPct = 4;
+            targetPct = Math.max(targetPct, 4);
             setStatus(t('readingStats'), '');
         };
         const onProfile = () => {
-            targetPct = 7;
+            targetPct = Math.max(targetPct, 7);
             setStatus(t('readingProfile'), '');
         };
         const onWorksList = (page) => {
-            targetPct = Math.min(20, 8 + page * 2);
+            targetPct = Math.max(targetPct, Math.min(20, 8 + page * 2));
             setStatus(t('readingWorks'), `works page ${page}`);
         };
         const onKudos = (i, total) => {
-            targetPct = 35 + (i / Math.max(total, 1)) * 20;
+            targetPct = Math.max(targetPct, 35 + (i / Math.max(total, 1)) * 20);
             setStatus(t('collectingWorks'), `works ${i}/${total}`);
         };
         const onChapterDates = (i, total) => {
-            targetPct = 20 + (i / Math.max(total, 1)) * 15;
+            targetPct = Math.max(targetPct, 20 + (i / Math.max(total, 1)) * 15);
             setStatus(
                 LANG === 'zh' ? '正在读取年度章节发布日期' : 'Reading annual chapter publication dates...',
                 `chapters ${i}/${total}`
             );
         };
         const onComments = (page) => {
-            targetPct = 55 + Math.min(20, page * 2);
+            targetPct = Math.max(targetPct, 55 + Math.min(20, page * 2));
             setStatus(t('collectingComments'), `inbox page ${page}`);
         };
         const onHistory = (label, page) => {
-            targetPct = 75 + Math.min(25, page * 3);
+            targetPct = Math.max(targetPct, 75 + Math.min(25, page * 3));
             setStatus(t('readingHistory'), `readings page ${page}`);
         };
 
         renderProgress();
+        if (resumeProgress) {
+            setStatus('继续上次进度', scanProgress.label || '');
+            targetPct = currentPct;
+        }
         NETWORK_STATUS_UI = {
             wait: (line1, line2) => displayStatus(line1, line2),
             restore: () => displayStatus(lastStatusLine1, lastStatusLine2),
@@ -5383,11 +6011,11 @@
         }, 1800000);
 
         let works = [], history = [], joinYear = joinYearPrefetched;
-        let stats = statsPrefetched
+        let stats = scanProgress.data.stats || (statsPrefetched
             && statsPrefetched.byYear
             && statsPrefetched.byYear[String(TARGET_YEAR)]
             ? statsPrefetched
-            : null;
+            : null);
         let targetStats = null;
         const kudosMapByYear = {};
         let commentMap = {};
@@ -5399,6 +6027,48 @@
         };
         let fatalError = null;
         let currentFetchStage = '报告数据';
+        let historyWasDisabled = false;
+        const saveProgress = async (label) => {
+            scanProgress.percent = Math.max(
+                Number(scanProgress.percent) || 0,
+                Math.round(Math.min(95, targetPct))
+            );
+            scanProgress.label = label || scanProgress.label || '正在读取数据';
+            await writeScanProgress(scanProgress);
+        };
+        const makePageCheckpoint = (pagesKey) => {
+            if (!scanProgress.data.pages[pagesKey]) scanProgress.data.pages[pagesKey] = {};
+            return {
+                pages: scanProgress.data.pages[pagesKey],
+                save: async (page, record) => {
+                    scanProgress.data.pages[pagesKey][page] = record;
+                    await saveProgress(`${lastStatusLine1}${lastStatusLine2 ? ' · ' + lastStatusLine2 : ''}`);
+                },
+                clear: async () => {
+                    delete scanProgress.data.pages[pagesKey];
+                    scanProgress.data.pages[pagesKey] = {};
+                    await saveProgress('列表发生变化，正在重新读取当前部分');
+                },
+            };
+        };
+        const previousReportCache = readCache(username, TARGET_YEAR)
+            || readFallbackCache(username, TARGET_YEAR);
+        const fallbackToPreviousReport = async (failure) => {
+            if (!previousReportCache || !document.getElementById('ao3-report-panel')) return false;
+            alert(
+                `这次没能把新数据抓取完整。\n${failure.title}\n${failure.advice}\n\n` +
+                `旧缓存还没有删除，先继续给你看上次生成的报告。\n` +
+                `上次生成时间：${formatCacheTime(previousReportCache.timestamp)}`
+            );
+            cancelled = false;
+            try {
+                await useCachedReport(username, previousReportCache, { skipNetwork: true });
+                return true;
+            } catch (e) {
+                console.warn('[AO3 Report] 回退旧报告失败', e);
+                return false;
+            }
+        };
 
         try {
             if (!stats) {
@@ -5410,11 +6080,13 @@
                 );
                 const parsedStats = parseStatistics(statDoc, TARGET_YEAR);
                 if (!parsedStats.recognized) {
-                    const err = new Error('AO3 年度统计页结构无法识别，或目标年份已回退到 All Years');
+                    const err = new Error('AO3 年度统计页结构无法识别，或目标年份已回退到 All Years（可换梯子刷新重试）');
                     err.code = 'PAGE_STRUCTURE';
                     throw err;
                 }
                 stats = parsedStats;
+                scanProgress.data.stats = stats;
+                await saveProgress('已保存 AO3 年度统计');
             }
             targetStats = stats && stats.byYear ? stats.byYear[String(TARGET_YEAR)] || null : null;
             if (!targetStats) {
@@ -5438,19 +6110,35 @@
             }
 
             currentFetchStage = '普通作品列表';
-            works = await fetchAllPages(`${base}/works`, parseWorks, 'works', (label, page) => {
-                onWorksList(page);
-            });
+            if (Array.isArray(scanProgress.data.works)) {
+                works = scanProgress.data.works;
+                targetPct = Math.max(targetPct, 20);
+                setStatus(t('readingWorks'), '已沿用上次进度');
+            } else {
+                works = await fetchAllPages(`${base}/works`, parseWorks, 'works', (label, page) => {
+                    onWorksList(page);
+                }, makePageCheckpoint('worksPages'));
+                scanProgress.data.works = works;
+                await saveProgress('普通作品列表已读取完成');
+            }
 
             // 匿名作品
             currentFetchStage = 'Collected Works 列表';
-            const collected = await fetchAllPages(
-                `${base}/works/collected`,
-                parseWorks,
-                'works',
-                (label, page) => onWorksList(page)
-            );
-            mergeCollectedWorks(works, collected);
+            if (Array.isArray(scanProgress.data.collected)) {
+                mergeCollectedWorks(works, scanProgress.data.collected);
+                setStatus(t('readingWorks'), '已沿用 Collected Works 进度');
+            } else {
+                const collected = await fetchAllPages(
+                    `${base}/works/collected`,
+                    parseWorks,
+                    'works',
+                    (label, page) => onWorksList(page),
+                    makePageCheckpoint('collectedPages')
+                );
+                scanProgress.data.collected = collected;
+                mergeCollectedWorks(works, collected);
+                await saveProgress('Collected Works 列表已读取完成');
+            }
 
             // 依旧匿名
             if (targetStats.workStats) {
@@ -5489,7 +6177,7 @@
                     addOptionalWarning('optionalCollected', `${missingStatsWorks} 个年度统计作品缺少列表详情`);
                 }
             }
-            targetPct = 20;
+            targetPct = Math.max(targetPct, 20);
             const targetWorks = works.filter((w) =>
                 w.workId && targetWorkIds.has(String(w.workId))
             );
@@ -5498,7 +6186,12 @@
                 if (cancelled) break;
                 const w = targetWorks[i];
                 onChapterDates(i + 1, targetWorks.length);
-                const chapterDates = await fetchWorkChapterDates(w.workId);
+                let chapterDates = scanProgress.data.chapterDates[String(w.workId)];
+                if (!Array.isArray(chapterDates)) {
+                    chapterDates = await fetchWorkChapterDates(w.workId);
+                    scanProgress.data.chapterDates[String(w.workId)] = chapterDates;
+                    await saveProgress(`章节发布日期 ${i + 1}/${targetWorks.length}`);
+                }
                 const annualDates = chapterDates.filter((date) =>
                     date.startsWith(`${TARGET_YEAR}-`)
                 );
@@ -5521,7 +6214,7 @@
                 w.annualUpdateDays = new Set(annualDates).size;
                 w.annualUpdateSpanDays = Math.max(1, span);
             }
-            targetPct = 35;
+            targetPct = Math.max(targetPct, 35);
 
             let failedWorkDetails = 0;
             currentFetchStage = '作品详情';
@@ -5533,14 +6226,18 @@
                     continue;
                 }
                 onKudos(i + 1, targetWorks.length);
-                let details;
-                try {
-                    details = await fetchWorkDetails(w.link);
-                } catch (e) {
-                    failedWorkDetails++;
-                    console.warn(`[AO3 Report] 作品详情读取失败: ${w.link}`, e);
-                    await sleep(800);
-                    continue;
+                let details = scanProgress.data.details[String(w.workId)];
+                if (!details) {
+                    try {
+                        details = await fetchWorkDetails(w.link);
+                        scanProgress.data.details[String(w.workId)] = details;
+                        await saveProgress(`作品详情 ${i + 1}/${targetWorks.length}`);
+                    } catch (e) {
+                        failedWorkDetails++;
+                        console.warn(`[AO3 Report] 作品详情读取失败: ${w.link}`, e);
+                        await sleep(1000);
+                        continue;
+                    }
                 }
                 w.publishedDate = details.publishedDate;
                 if (details.chapters != null) w.chapters = details.chapters;
@@ -5586,18 +6283,51 @@
             if (failedWorkDetails > 0 && !cancelled) {
                 addOptionalWarning('optionalWorkDetails', `${failedWorkDetails} 个作品详情读取失败`);
             }
-            targetPct = 55;
+            await saveProgress('作品年度信息整理完成');
+            targetPct = Math.max(targetPct, 55);
 
-            try {
-                commentMap = await fetchInboxCommenters(base, username, onComments);
-            } catch (e) {
-                if (!cancelled) addOptionalWarning('optionalComments', e);
+            if (scanProgress.data.comments && typeof scanProgress.data.comments === 'object') {
+                commentMap = scanProgress.data.comments;
+            } else {
+                try {
+                    commentMap = await fetchInboxCommenters(base, username, onComments);
+                    scanProgress.data.comments = commentMap;
+                    await saveProgress('评论收件箱读取完成');
+                } catch (e) {
+                    if (!cancelled) addOptionalWarning('optionalComments', e);
+                }
             }
-            targetPct = 75;
+            targetPct = Math.max(targetPct, 75);
 
             currentFetchStage = '阅读历史';
-            history = await fetchAllPages(`${base}/readings`, parseHistory, 'readings', onHistory);
-            targetPct = 95;
+            let historyDisabled = !!scanProgress.data.historyDisabled;
+            historyWasDisabled = historyDisabled;
+            if (scanProgress.data.history === 'disabled') {
+                history = [];
+                historyDisabled = true;
+            } else if (Array.isArray(scanProgress.data.history)) {
+                history = scanProgress.data.history;
+                setStatus(t('readingHistory'), '已沿用上次进度');
+            } else {
+                const historyResult = await fetchAllPages(
+                    `${base}/readings`, parseHistory, 'readings', onHistory,
+                    makePageCheckpoint('historyPages'),
+                    (doc) => isHistoryDisabledPage(doc, username) ? { disabled: true } : null
+                );
+                if (historyResult && historyResult.disabled) {
+                    history = [];
+                    historyDisabled = true;
+                    scanProgress.data.history = 'disabled';
+                    scanProgress.data.historyDisabled = true;
+                    setStatus('阅读历史没有开启', '这次先显示写作部分');
+                } else {
+                    history = historyResult;
+                    scanProgress.data.history = history;
+                }
+                await saveProgress('阅读历史读取完成');
+            }
+            historyWasDisabled = historyDisabled;
+            targetPct = Math.max(targetPct, 95);
 
         } catch (e) {
             fatalError = e;
@@ -5607,6 +6337,10 @@
         NETWORK_STATUS_UI = null;
 
         if (cancelled) {
+            if (totalTimedOut && await fallbackToPreviousReport({
+                title: '抓取等待时间过长，已中止',
+                advice: '可能是网络或代理不稳定，或 AO3 长时间限制请求。请切换稳定节点、稍后重试。',
+            })) return;
             stopAnim();
             setBody(`<div style="text-align:center;padding:30px;color:#900;">
                 ${totalTimedOut ? '抓取等待时间过长，已中止' : t('fetchingAborted')}<br>
@@ -5622,6 +6356,7 @@
         if (fatalError) {
             stopAnim();
             const failure = formatFetchFailure(fatalError, currentFetchStage);
+            if (await fallbackToPreviousReport(failure)) return;
             setBody(`<div style="text-align:center;padding:30px;color:#900;">
                 ${failure.title}<br>
                 <span style="display:block;max-width:440px;margin:12px auto 0;font-size:14px;color:#555;line-height:1.7;">
@@ -5635,7 +6370,7 @@
         try {
             targetPct = 100;
             setStatus(t('doneGenerating'), '');
-            await sleep(600);
+            await sleep(1000);
             stopAnim();
 
             setBody(`
@@ -5649,7 +6384,7 @@
                     </div>
                 </div>
             `, { countUp: false, fade: false });
-            await sleep(400);
+            await sleep(800);
 
             reportData = buildReport(username, works, history, 0, stats, joinYear, kudosMapByYear, commentMap);
 
@@ -5664,7 +6399,7 @@
             await renderPage();
 
             if (optionalWarnings.length === 0) {
-                writeCache(username, TARGET_YEAR, {
+                const cacheStored = writeCache(username, TARGET_YEAR, {
                     stats: stats,
                     joinYear: joinYear,
                     works: works,
@@ -5672,6 +6407,7 @@
                     kudosMapByYear: kudosMapByYear,
                     commentMap: commentMap,
                 });
+                if (cacheStored) await clearScanProgress(username, TARGET_YEAR);
             } else {
                 alert(
                     `${t('incompleteTitle')}\n` +
@@ -5679,9 +6415,16 @@
                     `\n\n${t('incompleteCacheSkipped')}`
                 );
             }
+            if (historyWasDisabled) {
+                alert(
+                    'AO3 的阅读历史现在没有开启，所以这次只能统计写作部分。\n' +
+                    '如果想看阅读数据，可以去 AO3 的 Preferences 打开 Reading History，再回来重新生成。'
+                );
+            }
         } catch (e) {
             stopAnim();
             console.error('[AO3 Report] 报告生成失败', e);
+            if (await fallbackToPreviousReport(formatFetchFailure(e, '报告生成'))) return;
             reportData = null;
             PAGE_RENDERERS = [];
             setBody(`<div style="text-align:center;padding:30px;color:#900;">${t('genFailed')}</div>`, { countUp: false });
