@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AO3 Annual Report
 // @namespace    https://archiveofourown.org/
-// @version      1.2.0
+// @version      1.3.0
 // @description  AO3 年度报告 选择年份 分页展示 云图 导出图片 缓存
 // @author       youareskyblue / weibo@用點心妳說不是用來吃的点心 /rednote@人有奇情六瑜
 // @homepageURL  https://github.com/youareskyblue/ao3-report
@@ -26,7 +26,7 @@
     let TARGET_YEAR = DEFAULT_YEAR;
 
     const MY_ID = '@用點心妳說不是用來吃的点心';
-    const SCRIPT_VERSION = '1.2.0';
+    const SCRIPT_VERSION = '1.3.0';
     const MAX_LIST_PAGES = 2000;
 
     let cancelled = false;
@@ -3158,13 +3158,13 @@
         const fontSize = big ? '90px' : '64px';
         const yearsLine = r.yearsOnAO3
             ? `<div style="font-size:20px;line-height:2.2;text-align:center;">
-                   ${username}，这是你来到 AO3 的第
+                   ${username ? `${username}，` : ''}这是你来到 AO3 的第
                    <span style="color:#900;font-weight:bold;font-size:${fontSize};
                                 vertical-align:middle;padding:0 8px;">
                        ${fmtCount(r.yearsOnAO3)}
                    </span>年
                </div>`
-            : `<div style="font-size:22px;text-align:center;">${username} 的 AO3 ${TARGET_YEAR}</div>`;
+            : `<div style="font-size:22px;text-align:center;">${username ? `${username} 的 AO3 ${TARGET_YEAR}` : `你的 AO3 ${TARGET_YEAR}`}</div>`;
         return `
             <div style="padding:30px 10px;text-align:center;">
                 ${yearsLine}
@@ -4006,7 +4006,7 @@
         return `
             <div style="text-align:center;padding:30px 10px;">
                 <div style="font-size:20px;line-height:2;">
-                    这就是 ${username} 的<br>
+                    这就是 ${username ? `${username} 的` : '你的'}<br>
                     <span style="color:#900;font-size:32px;font-weight:bold;">${TARGET_YEAR}</span>
                 </div>
                 <div style="margin-top:22px;font-size:15px;color:#333;line-height:2;">
@@ -4541,12 +4541,36 @@
         }
     }
 
-    async function exportSinglePage() {
+    const EXPORT_USERNAME_MODES = ['full', 'tail', 'hidden'];
+
+    function exportDisplayUsername(username, mode) {
+        if (mode === 'hidden') return '';
+        if (mode === 'tail') {
+            const chars = Array.from(String(username || ''));
+            return chars.length > 1 ? `****${chars[chars.length - 1]}` : '****';
+        }
+        return String(username || '');
+    }
+
+    function exportFileIdentity(username, mode) {
+        if (mode === 'hidden') return 'anonymous';
+        return exportDisplayUsername(username, mode);
+    }
+
+    async function exportSinglePage(mode = 'full', options = {}) {
         const r = reportData;
-        const username = reportUsername;
+        const originalUsername = reportUsername;
+        const username = exportDisplayUsername(originalUsername, mode);
         const W = 580;
 
-        let pageHtml = PAGE_RENDERERS[currentPage](r);
+        let pageHtml;
+        const previousReportUsername = reportUsername;
+        reportUsername = username;
+        try {
+            pageHtml = PAGE_RENDERERS[currentPage](r);
+        } finally {
+            reportUsername = previousReportUsername;
+        }
         pageHtml = pageHtml.split(CHEVRON_SVG).join('');
         const cloudIdx = PAGE_RENDERERS.findIndex((fn) => fn.toString().includes('pageCloud'));
         if (currentPage === cloudIdx) {
@@ -4581,7 +4605,7 @@
                 <div style="background:#900;color:#fff;padding:36px 24px;text-align:center;margin:-36px -36px 28px -36px;">
                 <div style="font-size:16px;letter-spacing:6px;opacity:.85;">ANNUAL REPORT</div>
                 <div style="font-size:32px;font-weight:bold;margin-top:12px;font-family:Georgia,serif;">
-                    AO3 ${TARGET_YEAR} · ${username}
+                    AO3 ${TARGET_YEAR}${username ? ` · ${username}` : ''}
                 </div>
             </div>
             ${pageHtml}
@@ -4688,7 +4712,12 @@
             return;
         }
 
-        showPreview(canvas, username, getPageShortName());
+        if (options.returnCanvas) return canvas;
+        showPreview(canvas, originalUsername, getPageShortName(), {
+            mode: mode,
+            renderer: (nextMode) => exportSinglePage(nextMode, { returnCanvas: true }),
+        });
+        return null;
     }
 
         function chooseSections(sections) {
@@ -4786,14 +4815,15 @@
         });
     }
 
-    async function exportLongImage() {
+    async function exportLongImage(mode = 'full', options = {}) {
         const statusEl = document.getElementById('ao3-report-export-status');
         const setStatus = (t) => { if (statusEl) statusEl.textContent = t; };
 
         setStatus(t('preparing'));
 
         const r = reportData;
-        const username = reportUsername;
+        const originalUsername = reportUsername;
+        const username = exportDisplayUsername(originalUsername, mode);
         const W = 580;
 
         const container = document.createElement('div');
@@ -5022,11 +5052,18 @@
         }
 
         setStatus(LANG === 'zh' ? '请选择导出内容…' : 'Select sections...');
-        const chosen = await chooseSections(sections);
-        if (!chosen) {
-            setStatus('');
-            return;
+        let chosen;
+        if (Array.isArray(options.chosenIds)) {
+            const wanted = new Set(options.chosenIds);
+            chosen = sections.filter((section) => wanted.has(section.id));
+        } else {
+            chosen = await chooseSections(sections);
+            if (!chosen) {
+                setStatus('');
+                return;
+            }
         }
+        const chosenIds = chosen.map((section) => section.id);
         setStatus(t('preparing'));
 
         container.innerHTML = `
@@ -5036,7 +5073,7 @@
                 <div style="font-size:40px;font-weight:bold;margin-top:16px;font-family:Georgia,serif;">
                     AO3 ${TARGET_YEAR}
                 </div>
-                <div style="font-size:18px;margin-top:12px;opacity:.9;">${username} 的年度报告</div>
+                <div style="font-size:18px;margin-top:12px;opacity:.9;">${username ? `${username} 的年度报告` : '年度报告'}</div>
             </div>
             ${chosen.map((s) => `<div class="export-page">${s.html()}</div>`).join('')}
             <div style="padding:44px 36px;background:#fff;text-align:center;border-top:1px dashed #eee;">
@@ -5127,8 +5164,19 @@
             return;
         }
 
+        if (options.returnCanvas) {
+            setStatus('');
+            return canvas;
+        }
         setStatus('');
-        showPreview(canvas, username, t('fullReport'));
+        showPreview(canvas, originalUsername, t('fullReport'), {
+            mode: mode,
+            renderer: (nextMode) => exportLongImage(nextMode, {
+                returnCanvas: true,
+                chosenIds: chosenIds,
+            }),
+        });
+        return null;
     }
 
     // 19.导出长图合并 预览
@@ -5506,56 +5554,191 @@
         return shortMap[name] || `第${currentPage + 1}页`;
     }
 
-    async function showPreview(canvas, username, pageName) {
+    async function showPreview(canvas, username, pageName, options = {}) {
         const old = document.getElementById('ao3-report-preview');
-        if (old) old.remove();
+        if (old) {
+            if (old._ao3Close) old._ao3Close();
+            else old.remove();
+        }
 
-        const blob = await canvasToBlob(canvas);
-        const blobUrl = URL.createObjectURL(blob);
+        const renderer = options.renderer;
         const pageSuffix = pageName ? `-${pageName}` : '';
-        const filename = `AO3-${TARGET_YEAR}-${username}${pageSuffix}-${timestamp()}.png`;
+        const stableTimestamp = timestamp();
+        const blobCache = new Map();
+        let currentMode = options.mode || 'full';
+        let switching = false;
+        let closed = false;
+        let pointerDownOnBackdrop = false;
+        let pointerUpOnBackdrop = false;
+
+        const currentFilename = (mode) =>
+            `AO3-${TARGET_YEAR}-${exportFileIdentity(username, mode)}${pageSuffix}-${stableTimestamp}.png`;
+        const modeLabel = (mode) => {
+            if (mode === 'tail') return `图片署名：${exportDisplayUsername(username, 'tail')}`;
+            if (mode === 'hidden') return '图片署名：不显示';
+            return '图片署名：完整用户名';
+        };
+
+        const initialBlob = await canvasToBlob(canvas);
+        blobCache.set(currentMode, {
+            blob: initialBlob,
+            url: URL.createObjectURL(initialBlob),
+        });
 
         const preview = document.createElement('div');
         preview.id = 'ao3-report-preview';
         preview.style.cssText = `
-            position: fixed; top: 0; left: 0; width: 100vw; height: auto;
-            max-height: 100vh;
+            position: fixed; top: 0; left: 0; width: 100vw; height: 100vh;
             z-index: 2147483647; background: rgba(0,0,0,.85);
-            display: flex; flex-direction: column;
-            align-items: center; justify-content: center; padding: 20px;
-            box-sizing: border-box;
-            border-radius: 8px;
+            display: flex; align-items: center; justify-content: center;
+            padding: 20px; box-sizing: border-box;
+            cursor: pointer;
         `;
         preview.innerHTML = `
-            <div style="color:#fff;margin-bottom:12px;font-size:14px;font-family:Georgia,serif;">
-                ${t('imgGenerated')}
-            </div>
-            <div style="flex:1;overflow:auto;background:#fff;border-radius:6px;
-                        box-shadow:0 8px 40px rgba(0,0,0,.6);max-width:100%;
-                        -webkit-overflow-scrolling:touch;">
-                <img src="${blobUrl}" style="display:block;max-width:100%;height:auto;">
-            </div>
-            <div style="margin-top:16px;display:flex;gap:12px;flex-wrap:wrap;justify-content:center;">
-                <button id="ao3-preview-save"
-                    style="padding:10px 30px;cursor:pointer;background:#900;color:#fff;
-                           border:none;border-radius:4px;font-size:14px;font-family:Georgia,serif;">
-                    ${t('saveImg')}
-                </button>
-                <button id="ao3-preview-close"
-                    style="padding:10px 30px;cursor:pointer;background:#fff;color:#900;
-                           border:1px solid #fff;border-radius:4px;font-size:14px;font-family:Georgia,serif;">
-                    ${t('close')}
-                </button>
-            </div>
-            <div style="color:#777;font-size:11px;margin-top:10px;font-family:Georgia,serif;text-align:center;">
-                ${t('saveHint')}
+            <div id="ao3-preview-inner"
+                 style="width:min(680px,100%);max-height:100%;display:flex;flex-direction:column;
+                        align-items:center;cursor:default;">
+                <div style="color:#fff;margin-bottom:12px;font-size:14px;font-family:Georgia,serif;">
+                    ${t('imgGenerated')}
+                </div>
+                <div style="width:min(620px,100%);background:#fff;border-radius:11px;padding:12px 16px;
+                            margin-bottom:12px;box-shadow:0 5px 18px rgba(0,0,0,.3);">
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:14px;">
+                        <div style="min-width:0;color:#4a3732;">
+                            <b style="display:block;font-size:14px;font-family:Georgia,'Microsoft YaHei',serif;">导出图片里的用户名</b>
+                            <span style="display:block;margin-top:3px;color:#897c76;font-size:11px;">点击右侧按钮切换三种显示方式</span>
+                        </div>
+                        <button id="ao3-preview-mode"
+                            style="flex:0 0 auto;min-width:172px;padding:10px 14px;border-radius:8px;
+                                   border:1px solid #900;background:#fff;color:#900;cursor:pointer;
+                                   font:700 14px Georgia,'Microsoft YaHei',serif;display:flex;
+                                   align-items:center;justify-content:center;gap:8px;">
+                            <span id="ao3-preview-mode-text" style="white-space:nowrap;"></span>
+                            <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true">
+                                <path d="M13 5.5A5.5 5.5 0 1 0 13.3 9M13 2.5v3h-3"
+                                      fill="none" stroke="currentColor" stroke-width="1.7"
+                                      stroke-linecap="round" stroke-linejoin="round"/>
+                            </svg>
+                        </button>
+                    </div>
+                    <div id="ao3-preview-filename"
+                         style="margin-top:8px;text-align:center;color:#897c76;font:11px Consolas,monospace;
+                                overflow-wrap:anywhere;"></div>
+                </div>
+                <div style="position:relative;flex:1;min-height:0;overflow:auto;background:#fff;
+                            border-radius:6px;box-shadow:0 8px 40px rgba(0,0,0,.6);
+                            max-width:100%;-webkit-overflow-scrolling:touch;">
+                    <img id="ao3-preview-image" src="${blobCache.get(currentMode).url}"
+                         style="display:block;max-width:100%;height:auto;">
+                    <div id="ao3-preview-loading"
+                         style="display:none;position:absolute;inset:0;background:rgba(255,255,255,.82);
+                                align-items:center;justify-content:center;color:#900;font-size:14px;
+                                font-family:Georgia,'Microsoft YaHei',serif;">
+                        正在切换显示方式…
+                    </div>
+                </div>
+                <div style="margin-top:16px;display:flex;gap:12px;flex-wrap:wrap;justify-content:center;">
+                    <button id="ao3-preview-save"
+                        style="padding:10px 30px;cursor:pointer;background:#900;color:#fff;
+                               border:none;border-radius:4px;font-size:14px;font-family:Georgia,serif;">
+                        ${t('saveImg')}
+                    </button>
+                    <button id="ao3-preview-close"
+                        style="padding:10px 30px;cursor:pointer;background:#fff;color:#900;
+                               border:1px solid #fff;border-radius:4px;font-size:14px;font-family:Georgia,serif;">
+                        ${t('close')}
+                    </button>
+                </div>
+                <div style="color:#bbb;font-size:11px;margin-top:10px;font-family:Georgia,serif;text-align:center;">
+                    ${t('saveHint')}
+                </div>
             </div>
         `;
         document.body.appendChild(preview);
 
+        const modeButton = document.getElementById('ao3-preview-mode');
+        const modeText = document.getElementById('ao3-preview-mode-text');
+        const filenameEl = document.getElementById('ao3-preview-filename');
+        const imageEl = document.getElementById('ao3-preview-image');
+        const loadingEl = document.getElementById('ao3-preview-loading');
+
+        const updateModeUi = () => {
+            modeText.textContent = modeLabel(currentMode);
+            filenameEl.textContent = `保存文件名：${currentFilename(currentMode)}`;
+            imageEl.src = blobCache.get(currentMode).url;
+        };
+        updateModeUi();
+
+        const closePreview = () => {
+            if (closed) return;
+            closed = true;
+            document.removeEventListener('keydown', onKeyDown);
+            for (const item of blobCache.values()) URL.revokeObjectURL(item.url);
+            preview.remove();
+        };
+        preview._ao3Close = closePreview;
+
+        const onKeyDown = (event) => {
+            if (event.key === 'Escape') closePreview();
+        };
+        document.addEventListener('keydown', onKeyDown);
+
+        preview.addEventListener('pointerdown', (event) => {
+            pointerDownOnBackdrop = event.target === preview;
+        });
+        preview.addEventListener('pointerup', (event) => {
+            pointerUpOnBackdrop = event.target === preview;
+        });
+        preview.addEventListener('pointercancel', () => {
+            pointerDownOnBackdrop = false;
+            pointerUpOnBackdrop = false;
+        });
+        preview.addEventListener('click', (event) => {
+            if (event.target === preview && pointerDownOnBackdrop && pointerUpOnBackdrop) {
+                closePreview();
+            }
+            pointerDownOnBackdrop = false;
+            pointerUpOnBackdrop = false;
+        });
+
+        modeButton.onclick = async () => {
+            if (switching || typeof renderer !== 'function') return;
+            const index = EXPORT_USERNAME_MODES.indexOf(currentMode);
+            const nextMode = EXPORT_USERNAME_MODES[(index + 1) % EXPORT_USERNAME_MODES.length];
+            switching = true;
+            modeButton.disabled = true;
+            modeButton.style.opacity = '0.65';
+            loadingEl.style.display = 'flex';
+            try {
+                if (!blobCache.has(nextMode)) {
+                    const nextCanvas = await renderer(nextMode);
+                    if (!nextCanvas) throw new Error('render failed');
+                    const nextBlob = await canvasToBlob(nextCanvas);
+                    const item = { blob: nextBlob, url: URL.createObjectURL(nextBlob) };
+                    if (closed) {
+                        URL.revokeObjectURL(item.url);
+                        return;
+                    }
+                    blobCache.set(nextMode, item);
+                }
+                currentMode = nextMode;
+                updateModeUi();
+            } catch (e) {
+                console.warn('[AO3 Report] 切换导出署名模式失败', e);
+                alert(t('genFailed'));
+            } finally {
+                switching = false;
+                modeButton.disabled = false;
+                modeButton.style.opacity = '';
+                loadingEl.style.display = 'none';
+            }
+        };
+
         document.getElementById('ao3-preview-save').onclick = async () => {
+            const item = blobCache.get(currentMode);
+            const filename = currentFilename(currentMode);
             const isMobile = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
-            const file = new File([blob], filename, { type: 'image/png' });
+            const file = new File([item.blob], filename, { type: 'image/png' });
 
             if (isMobile && navigator.canShare && navigator.canShare({ files: [file] })) {
                 try {
@@ -5566,15 +5749,12 @@
 
             const link = document.createElement('a');
             link.download = filename;
-            link.href = blobUrl;
+            link.href = item.url;
             document.body.appendChild(link);
             link.click();
             document.body.removeChild(link);
         };
-        document.getElementById('ao3-preview-close').onclick = () => {
-            URL.revokeObjectURL(blobUrl);
-            preview.remove();
-        };
+        document.getElementById('ao3-preview-close').onclick = closePreview;
     }
 
     //20. 好戏开始了。tmd我累了。开始页 抓取 报告生成
